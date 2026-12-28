@@ -920,6 +920,62 @@ export class PixiRenderer {
           this.addTrauma(clamp(ev.radius / 260, 0.1, 0.38));
           break;
         }
+
+        case "pillarBreak": {
+          if (ev.kind === "heat_vent") {
+            this.spawnParticleBurst(ev.x, ev.y, 26, PALETTE.amberCore, 270, "diamond");
+            this.spawnParticleBurst(ev.x, ev.y, 18, PALETTE.crimsonCore, 230, "spark");
+            this.spawnShockwave(ev.x, ev.y, 88, PALETTE.amberBright, 3.6, 0.34);
+            this.spawnFloatingText(
+              ev.x,
+              ev.y - 26,
+              "VENT RUPTURED!",
+              PALETTE.amberBright,
+              22,
+              1.0,
+              -54,
+            );
+            this.addTrauma(0.42);
+            this.triggerFlash(PALETTE.amberCore, 0.14);
+          } else {
+            this.spawnParticleBurst(ev.x, ev.y, 22, PALETTE.cyanBright, 240, "diamond");
+            this.spawnParticleBurst(ev.x, ev.y, 10, PALETTE.white, 190, "spark");
+            this.spawnShockwave(ev.x, ev.y, 68, PALETTE.cyanBright, 3.0, 0.28);
+            this.spawnFloatingText(ev.x, ev.y - 22, "SHATTERED", PALETTE.cyanBright, 18, 0.78, -48);
+            this.addTrauma(0.22);
+          }
+          break;
+        }
+
+        case "shieldDeflect": {
+          this.spawnParticleBurst(ev.x, ev.y, 8, PALETTE.emeraldBright, 190, "spark");
+          this.spawnShockwave(ev.x, ev.y, 28, PALETTE.emeraldBright, 2.2, 0.18);
+          this.spawnFloatingText(
+            ev.x + (this.nextRand() - 0.5) * 14,
+            ev.y - 18,
+            "BLOCKED",
+            PALETTE.emeraldBright,
+            13,
+            0.42,
+            -50,
+          );
+          break;
+        }
+
+        case "summon": {
+          this.spawnShockwave(ev.x, ev.y, 76, PALETTE.violetCore, 3.2, 0.36);
+          this.spawnShockwave(ev.x, ev.y, 42, PALETTE.violetBright, 1.8, 0.24);
+          this.spawnParticleBurst(
+            ev.x,
+            ev.y,
+            12 + Math.min(12, ev.count * 5),
+            PALETTE.violetBright,
+            165,
+            "diamond",
+          );
+          this.addTrauma(0.12);
+          break;
+        }
       }
     }
   }
@@ -1846,6 +1902,273 @@ export class PixiRenderer {
           }
           break;
         }
+
+        case "laser_sweep": {
+          const beamCount = enemy.phase >= 3 ? 3 : enemy.phase === 2 ? 2 : 1;
+          const sweepDir: 1 | -1 = enemy.laserSweepDir ?? 1;
+          const sweepSpan = (enemy.phase >= 3 ? 0.95 : 0.72) * 1.45;
+          const laserCol =
+            hc || imminent
+              ? PALETTE.white
+              : enemy.archetypeId === "boss_singularity"
+                ? PALETTE.violetCore
+                : PALETTE.cyanCore;
+          const fanLen = 460;
+          const lineLen = 920;
+
+          for (let b = 0; b < beamCount; b += 1) {
+            const beamAngle = enemy.telegraphAngle + (b / beamCount) * Math.PI * 2;
+            const endSweep = beamAngle + sweepSpan * sweepDir;
+            const a0 = sweepDir === 1 ? beamAngle : endSweep;
+            const a1 = sweepDir === 1 ? endSweep : beamAngle;
+
+            // Translucent sweeping beam fan
+            g.moveTo(enemy.x, enemy.y)
+              .arc(enemy.x, enemy.y, fanLen, a0, a1)
+              .lineTo(enemy.x, enemy.y)
+              .fill({
+                color: laserCol,
+                alpha: (hc ? 0.14 : 0.08) + progress * 0.12,
+              });
+
+            // Sweep direction chevrons along two arcs
+            for (const chevR of [118, 224]) {
+              for (let c = 0; c < 3; c += 1) {
+                const frac = 0.2 + c * 0.3;
+                const ca = beamAngle + sweepSpan * sweepDir * frac;
+                const tang = ca + (sweepDir === 1 ? Math.PI * 0.5 : -Math.PI * 0.5);
+                const cx = enemy.x + Math.cos(ca) * chevR;
+                const cy = enemy.y + Math.sin(ca) * chevR;
+                const tipX = cx + Math.cos(tang) * 9;
+                const tipY = cy + Math.sin(tang) * 9;
+                const backX = cx - Math.cos(tang) * 4;
+                const backY = cy - Math.sin(tang) * 4;
+                const nx = -Math.sin(tang) * 6;
+                const ny = Math.cos(tang) * 6;
+                g.moveTo(backX + nx, backY + ny)
+                  .lineTo(tipX, tipY)
+                  .lineTo(backX - nx, backY - ny)
+                  .stroke({
+                    color: imminent ? PALETTE.white : laserCol,
+                    width: 2.2,
+                    alpha: 0.55 + progress * 0.4,
+                  });
+              }
+            }
+
+            // Full leading beam axis line
+            const ex = enemy.x + Math.cos(beamAngle) * lineLen;
+            const ey = enemy.y + Math.sin(beamAngle) * lineLen;
+            g.moveTo(enemy.x, enemy.y)
+              .lineTo(ex, ey)
+              .stroke({
+                color: laserCol,
+                width: locked ? 6 : 4,
+                alpha: 0.22 * pulse + progress * 0.18,
+              });
+            g.moveTo(enemy.x, enemy.y)
+              .lineTo(ex, ey)
+              .stroke({
+                color: imminent ? PALETTE.white : PALETTE.amberBright,
+                width: imminent ? 2.6 : 1.8,
+                alpha: 0.72 + progress * 0.26,
+              });
+          }
+          break;
+        }
+
+        case "lava_zone": {
+          const count = enemy.phase >= 2 ? 3 : 2;
+          const tr = enemy.telegraphRadius;
+          const tx = enemy.telegraphX;
+          const ty = enemy.telegraphY;
+
+          // Subtle preview side rings matching furnace eruption positions
+          for (let k = 1; k < count; k += 1) {
+            const offsetAngle = enemy.telegraphAngle + (k === 1 ? 1 : -1) * 1.15;
+            const lx = clamp(tx + Math.cos(offsetAngle) * 120, 85, arena.width - 85);
+            const ly = clamp(ty + Math.sin(offsetAngle) * 120, 85, arena.height - 85);
+            g.circle(lx, ly, tr)
+              .fill({ color: PALETTE.crimsonCore, alpha: 0.05 + progress * 0.08 })
+              .stroke({
+                color: hc ? PALETTE.white : PALETTE.amberCore,
+                width: hc ? 2.4 : 1.5,
+                alpha: 0.42 + progress * 0.35,
+              });
+            g.circle(lx, ly, Math.max(4, tr * progress * 0.85)).stroke({
+              color: PALETTE.crimsonBright,
+              width: 1.2,
+              alpha: 0.45 + progress * 0.25,
+            });
+          }
+
+          // Primary bubbling amber-crimson target ring
+          if (hc) {
+            g.circle(tx, ty, tr + 3).stroke({ color: PALETTE.white, width: 3, alpha: 0.92 });
+          }
+          g.circle(tx, ty, tr)
+            .fill({ color: PALETTE.crimsonCore, alpha: (hc ? 0.16 : 0.09) + progress * 0.16 })
+            .stroke({
+              color: imminent ? PALETTE.white : PALETTE.amberCore,
+              width: imminent || hc ? 3.2 : 2.2,
+              alpha: 0.72 + progress * 0.26,
+            });
+          g.circle(tx, ty, Math.max(5, tr * progress))
+            .fill({ color: PALETTE.amberCore, alpha: 0.14 + progress * 0.18 })
+            .stroke({
+              color: imminent ? PALETTE.white : PALETTE.crimsonBright,
+              width: 1.8,
+              alpha: 0.85,
+            });
+          for (let b = 0; b < 4; b += 1) {
+            const ba = time * 2.2 + b * 1.57;
+            const br = tr * (0.28 + 0.34 * ((b * 0.37 + time * 0.6) % 1));
+            const bubR = 4 + 3 * Math.sin(time * 9 + b * 2.1);
+            g.circle(tx + Math.cos(ba) * br, ty + Math.sin(ba) * br, bubR).stroke({
+              color: PALETTE.amberBright,
+              width: 1.4,
+              alpha: 0.45 + progress * 0.4,
+            });
+          }
+          break;
+        }
+
+        case "gravity_well": {
+          const tx = enemy.telegraphX;
+          const ty = enemy.telegraphY;
+          const tr = enemy.telegraphRadius;
+          if (hc) {
+            g.circle(tx, ty, tr + 3).stroke({ color: PALETTE.white, width: 3, alpha: 0.95 });
+          }
+          g.circle(tx, ty, tr)
+            .fill({ color: PALETTE.violetCore, alpha: 0.06 + progress * 0.09 })
+            .stroke({
+              color: imminent ? PALETTE.white : PALETTE.violetBright,
+              width: imminent || hc ? 2.8 : 2,
+              alpha: 0.62 + progress * 0.34,
+            });
+
+          // Inward converging violet vortex rings
+          for (let k = 0; k < 3; k += 1) {
+            const phase = (time * 1.35 + k / 3) % 1;
+            const vr = Math.max(8, tr * (1 - phase));
+            const alpha = Math.sin(phase * Math.PI) * (0.45 + progress * 0.38);
+            g.circle(tx, ty, vr).stroke({
+              color: k % 2 === 0 ? PALETTE.violetCore : PALETTE.violetBright,
+              width: 2,
+              alpha,
+            });
+          }
+          g.circle(tx, ty, Math.max(8, tr * (1 - progress))).stroke({
+            color: imminent ? PALETTE.white : PALETTE.violetBright,
+            width: 2.2,
+            alpha: 0.85,
+          });
+          // Inward pull direction ticks
+          for (let k = 0; k < 6; k += 1) {
+            const a = -time * 1.2 + (k / 6) * Math.PI * 2;
+            const rOut = tr - 10;
+            const rIn = tr - 26;
+            g.moveTo(tx + Math.cos(a) * rOut, ty + Math.sin(a) * rOut)
+              .lineTo(tx + Math.cos(a) * rIn, ty + Math.sin(a) * rIn)
+              .stroke({ color: PALETTE.violetBright, width: 1.8, alpha: 0.55 + progress * 0.3 });
+          }
+          break;
+        }
+
+        case "chrono_warp": {
+          const tx = enemy.telegraphX;
+          const ty = enemy.telegraphY;
+          const tr = enemy.telegraphRadius;
+          const warpCol = lerpColor(PALETTE.gold, PALETTE.crimsonCore, 0.35 + 0.35 * progress);
+          if (hc) {
+            g.circle(tx, ty, tr + 3).stroke({ color: PALETTE.white, width: 3, alpha: 0.95 });
+          }
+          g.circle(tx, ty, tr)
+            .fill({ color: warpCol, alpha: 0.06 + progress * 0.1 })
+            .stroke({
+              color: imminent ? PALETTE.white : warpCol,
+              width: imminent || hc ? 3 : 2,
+              alpha: 0.65 + progress * 0.32,
+            });
+          // Warped inner counter-rotating hex dial
+          g.poly(drawHex(tx, ty, tr * 0.72, -time * 0.9), true).stroke({
+            color: PALETTE.gold,
+            width: 1.6,
+            alpha: 0.45 + progress * 0.32,
+          });
+          // 12 clock ticks
+          for (let k = 0; k < 12; k += 1) {
+            const a = (k / 12) * Math.PI * 2;
+            const isMajor = k % 3 === 0;
+            const r0 = tr * (isMajor ? 0.8 : 0.88);
+            g.moveTo(tx + Math.cos(a) * r0, ty + Math.sin(a) * r0)
+              .lineTo(tx + Math.cos(a) * tr, ty + Math.sin(a) * tr)
+              .stroke({
+                color: isMajor ? PALETTE.crimsonBright : PALETTE.amberBright,
+                width: isMajor ? 2.4 : 1.3,
+                alpha: 0.6 + progress * 0.35,
+              });
+          }
+          // Accelerating clock hands
+          const fastHand = -Math.PI * 0.5 + time * (3 + progress * 5);
+          const slowHand = -Math.PI * 0.5 + progress * Math.PI * 2;
+          g.moveTo(tx, ty)
+            .lineTo(tx + Math.cos(fastHand) * (tr * 0.76), ty + Math.sin(fastHand) * (tr * 0.76))
+            .stroke({ color: PALETTE.gold, width: 2.2, alpha: 0.86 });
+          g.moveTo(tx, ty)
+            .lineTo(tx + Math.cos(slowHand) * (tr * 0.48), ty + Math.sin(slowHand) * (tr * 0.48))
+            .stroke({ color: PALETTE.crimsonBright, width: 3, alpha: 0.9 });
+          break;
+        }
+
+        case "summon": {
+          const summonR = enemy.radius + 32;
+          const spin = time * (1.8 + progress * 2.2);
+          // Outer violet summoning hex ring
+          g.circle(enemy.x, enemy.y, summonR)
+            .fill({ color: PALETTE.violetCore, alpha: 0.08 + progress * 0.12 })
+            .stroke({
+              color: hc || imminent ? PALETTE.white : PALETTE.violetBright,
+              width: imminent || hc ? 2.8 : 1.8,
+              alpha: 0.62 + progress * 0.35,
+            });
+          g.poly(drawHex(enemy.x, enemy.y, summonR * 0.94, spin), true).stroke({
+            color: PALETTE.violetCore,
+            width: 2,
+            alpha: 0.72 + progress * 0.25,
+          });
+          g.poly(
+            drawHex(enemy.x, enemy.y, Math.max(8, summonR * progress), -spin * 1.4),
+            true,
+          ).stroke({
+            color: PALETTE.violetBright,
+            width: 1.8,
+            alpha: 0.86,
+          });
+          // Rotating rune ticks
+          for (let k = 0; k < 8; k += 1) {
+            const a = -spin + (k / 8) * Math.PI * 2;
+            const r0 = summonR + 3;
+            const r1 = summonR + 10 + progress * 4;
+            g.moveTo(enemy.x + Math.cos(a) * r0, enemy.y + Math.sin(a) * r0)
+              .lineTo(enemy.x + Math.cos(a) * r1, enemy.y + Math.sin(a) * r1)
+              .stroke({ color: PALETTE.violetBright, width: 2, alpha: 0.75 });
+          }
+          // Spawn-node diamond hints matching shardling positions
+          for (const side of [0.65, -0.65]) {
+            const sa = enemy.telegraphAngle + side;
+            drawDiamond(
+              g,
+              enemy.x + Math.cos(sa) * summonR,
+              enemy.y + Math.sin(sa) * summonR,
+              5 + progress * 3,
+              sa,
+            );
+            g.fill({ color: PALETTE.violetBright, alpha: 0.55 + progress * 0.4 });
+          }
+          break;
+        }
       }
     }
   }
@@ -1874,6 +2197,193 @@ export class PixiRenderer {
             width: Math.max(1.2, w * 0.48),
             alpha: 0.92 * ratio,
           });
+        break;
+      }
+
+      case "laser_beam": {
+        const ex = hz.endX ?? hz.x;
+        const ey = hz.endY ?? hz.y;
+        const fade = Math.min(1, ratio * 3.5);
+        const beamPulse = 0.86 + 0.14 * Math.sin(time * 44);
+        const outerW = Math.max(6, hz.radius * 2.2 * beamPulse);
+        const midW = Math.max(4, hz.radius * 1.05 * beamPulse);
+        const coreW = Math.max(2.6, hz.radius * 0.42);
+
+        // Intense layered glowing beam
+        g.moveTo(hz.x, hz.y)
+          .lineTo(ex, ey)
+          .stroke({ color: col, width: outerW, alpha: 0.22 * fade });
+        g.moveTo(hz.x, hz.y)
+          .lineTo(ex, ey)
+          .stroke({ color: col, width: midW, alpha: 0.68 * fade });
+        g.moveTo(hz.x, hz.y)
+          .lineTo(ex, ey)
+          .stroke({ color: PALETTE.white, width: coreW, alpha: 0.98 * fade });
+
+        // Source muzzle flare
+        g.circle(hz.x, hz.y, hz.radius * 1.05 * beamPulse).fill({
+          color: col,
+          alpha: 0.52 * fade,
+        });
+        g.circle(hz.x, hz.y, hz.radius * 0.5).fill({ color: PALETTE.white, alpha: 0.96 * fade });
+
+        // Bright impact flare spark at raycast endpoint
+        const flareR = hz.radius * (1.2 + 0.35 * Math.sin(time * 38));
+        g.circle(ex, ey, flareR * 1.45).fill({ color: col, alpha: 0.34 * fade });
+        g.circle(ex, ey, flareR * 0.65).fill({ color: PALETTE.white, alpha: 0.98 * fade });
+        for (let k = 0; k < 4; k += 1) {
+          const sa = time * 14 + (k / 4) * Math.PI * 2;
+          g.moveTo(ex - Math.cos(sa) * flareR * 1.6, ey - Math.sin(sa) * flareR * 1.6)
+            .lineTo(ex + Math.cos(sa) * flareR * 1.6, ey + Math.sin(sa) * flareR * 1.6)
+            .stroke({ color: PALETTE.white, width: 2, alpha: 0.85 * fade });
+        }
+        break;
+      }
+
+      case "lava_pool": {
+        const fade = Math.min(1, ratio * 3.0);
+        const boil = 0.82 + 0.18 * Math.sin(time * 7.5 + hz.x * 0.08 + hz.y * 0.06);
+        // Dark molten crust + bright amber-crimson magma core
+        g.circle(hz.x, hz.y, hz.radius)
+          .fill({ color: PALETTE.crimsonDeep, alpha: 0.36 * fade })
+          .stroke({ color: PALETTE.crimsonCore, width: 2.8, alpha: 0.86 * fade * boil });
+        g.circle(hz.x, hz.y, hz.radius * (0.76 + 0.04 * boil)).fill({
+          color: PALETTE.amberCore,
+          alpha: 0.28 * fade * boil,
+        });
+        g.circle(hz.x, hz.y, hz.radius + 3).stroke({
+          color: PALETTE.amberBright,
+          width: 1.2,
+          alpha: 0.45 * fade * boil,
+        });
+        // Inner heat ripples
+        for (let k = 0; k < 3; k += 1) {
+          const phase = (time * 0.72 + k / 3 + hz.x * 0.01) % 1;
+          const rr = hz.radius * (0.18 + phase * 0.68);
+          g.circle(hz.x, hz.y, rr).stroke({
+            color: k === 0 ? PALETTE.amberBright : PALETTE.crimsonBright,
+            width: 1.6,
+            alpha: (1 - phase) * 0.55 * fade,
+          });
+        }
+        // Bubbling magma specks
+        for (let k = 0; k < 5; k += 1) {
+          const ba = k * 1.26 + hz.y * 0.02 + Math.sin(time * 1.5 + k) * 0.2;
+          const br = hz.radius * (0.25 + ((k * 0.29) % 0.5));
+          const rad = 2.6 + 2.2 * (0.5 + 0.5 * Math.sin(time * 8 + k * 1.9));
+          g.circle(hz.x + Math.cos(ba) * br, hz.y + Math.sin(ba) * br, rad).fill({
+            color: PALETTE.amberBright,
+            alpha: 0.72 * fade,
+          });
+        }
+        break;
+      }
+
+      case "gravity_well": {
+        const fade = Math.min(1, ratio * 3.0);
+        // Deep violet pull zone & perimeter ring
+        g.circle(hz.x, hz.y, hz.radius)
+          .fill({ color: 0x160829, alpha: 0.34 * fade })
+          .stroke({ color: PALETTE.violetCore, width: 2.2, alpha: 0.76 * fade * pulse });
+
+        // Converging spiral rings pulling toward the core
+        for (let k = 0; k < 3; k += 1) {
+          const phase = (time * 1.25 + k / 3) % 1;
+          const sr = Math.max(12, hz.radius * (1 - phase));
+          g.circle(hz.x, hz.y, sr).stroke({
+            color: k % 2 === 0 ? PALETTE.violetCore : PALETTE.violetBright,
+            width: 1.8,
+            alpha: Math.sin(phase * Math.PI) * 0.5 * fade,
+          });
+        }
+
+        // Rotating violet inward spiral arms
+        const arms = 3;
+        const segments = 10;
+        for (let aIdx = 0; aIdx < arms; aIdx += 1) {
+          const baseA = time * 2.6 + (aIdx / arms) * Math.PI * 2;
+          for (let s = 0; s < segments; s += 1) {
+            const t0 = s / segments;
+            const t1 = (s + 1) / segments;
+            const r0 = hz.radius * (0.94 - t0 * 0.8);
+            const r1 = hz.radius * (0.94 - t1 * 0.8);
+            const ang0 = baseA + t0 * 2.1;
+            const ang1 = baseA + t1 * 2.1;
+            g.moveTo(hz.x + Math.cos(ang0) * r0, hz.y + Math.sin(ang0) * r0)
+              .lineTo(hz.x + Math.cos(ang1) * r1, hz.y + Math.sin(ang1) * r1)
+              .stroke({
+                color: PALETTE.violetBright,
+                width: 1.2 + t1 * 1.8,
+                alpha: (0.2 + 0.65 * t1) * fade,
+              });
+          }
+        }
+
+        // Dark-bright singularity core
+        g.circle(hz.x, hz.y, 18 + 3 * pulse).fill({
+          color: PALETTE.violetCore,
+          alpha: 0.45 * fade,
+        });
+        g.circle(hz.x, hz.y, 12)
+          .fill({ color: 0x05020b, alpha: 0.96 * fade })
+          .stroke({ color: PALETTE.violetBright, width: 2.2, alpha: 0.95 * fade });
+        g.circle(hz.x, hz.y, 4.5).fill({ color: PALETTE.white, alpha: 0.9 * fade });
+        break;
+      }
+
+      case "chrono_warp": {
+        const fade = Math.min(1, ratio * 3.0);
+        const warpCol = lerpColor(
+          PALETTE.gold,
+          PALETTE.crimsonCore,
+          0.35 + 0.25 * Math.sin(time * 5),
+        );
+        // Golden-crimson distorted field tint + warning perimeter ring
+        g.circle(hz.x, hz.y, hz.radius)
+          .fill({ color: warpCol, alpha: 0.13 * fade * pulse })
+          .stroke({ color: PALETTE.gold, width: 2.4, alpha: 0.82 * fade });
+        for (let k = 0; k < 4; k += 1) {
+          const a0 = time * 1.5 + (k * Math.PI) / 2;
+          g.moveTo(hz.x + Math.cos(a0) * (hz.radius + 4), hz.y + Math.sin(a0) * (hz.radius + 4))
+            .arc(hz.x, hz.y, hz.radius + 4, a0, a0 + 0.55)
+            .stroke({ color: PALETTE.crimsonCore, width: 2.6, alpha: 0.78 * fade });
+        }
+
+        // Clock dial ticks + warped counter-rotating inner hex
+        for (let k = 0; k < 12; k += 1) {
+          const a = (k / 12) * Math.PI * 2;
+          const isMajor = k % 3 === 0;
+          const r0 = hz.radius * (isMajor ? 0.8 : 0.88);
+          g.moveTo(hz.x + Math.cos(a) * r0, hz.y + Math.sin(a) * r0)
+            .lineTo(hz.x + Math.cos(a) * hz.radius, hz.y + Math.sin(a) * hz.radius)
+            .stroke({
+              color: isMajor ? PALETTE.crimsonBright : PALETTE.gold,
+              width: isMajor ? 2.4 : 1.2,
+              alpha: 0.75 * fade,
+            });
+        }
+        g.poly(drawHex(hz.x, hz.y, hz.radius * 0.64, -time * 1.15), true).stroke({
+          color: PALETTE.crimsonCore,
+          width: 1.6,
+          alpha: 0.5 * fade,
+        });
+
+        // Fast & slow distorted clock hands
+        const fastA = -Math.PI * 0.5 + time * 4.2;
+        const slowA = -Math.PI * 0.5 - time * 1.1;
+        g.moveTo(hz.x, hz.y)
+          .lineTo(
+            hz.x + Math.cos(fastA) * (hz.radius * 0.78),
+            hz.y + Math.sin(fastA) * (hz.radius * 0.78),
+          )
+          .stroke({ color: PALETTE.gold, width: 2.4, alpha: 0.92 * fade });
+        g.moveTo(hz.x, hz.y)
+          .lineTo(
+            hz.x + Math.cos(slowA) * (hz.radius * 0.5),
+            hz.y + Math.sin(slowA) * (hz.radius * 0.5),
+          )
+          .stroke({ color: PALETTE.crimsonBright, width: 3.2, alpha: 0.9 * fade });
+        g.circle(hz.x, hz.y, 5.2).fill({ color: PALETTE.white, alpha: 0.92 * fade });
         break;
       }
 
@@ -1963,7 +2473,189 @@ export class PixiRenderer {
       const p = pillars[i];
       if (!p) continue;
       const r = p.radius;
-      // Base octagonal obsidian block
+      const kind = p.kind ?? "obsidian";
+      const flash = clamp((p.hitFlash ?? 0) * 7.2, 0, 1);
+      const maxHp = p.maxHp ?? 0;
+      const hp = p.hp ?? maxHp;
+      const hpRatio = maxHp > 0 ? clamp(hp / maxHp, 0, 1) : 1;
+
+      if (kind === "crystal") {
+        const pulse = 0.78 + 0.22 * Math.sin(time * 2.8 + i * 1.1);
+        const topY = p.y - Math.min(12, p.height * 0.24);
+        const baseFill = lerpColor(0x0b394f, PALETTE.white, flash * 0.78);
+        const crownFill = lerpColor(PALETTE.cyanCore, PALETTE.white, flash * 0.72);
+        const rimCol = lerpColor(PALETTE.cyanBright, PALETTE.white, flash);
+
+        // Translucent cyan ambient aura
+        g.circle(p.x, p.y, r + 6 + pulse * 2).fill({
+          color: PALETTE.cyanCore,
+          alpha: 0.14 + flash * 0.16,
+        });
+
+        // Base faceted crystal prism
+        const basePts = drawHex(p.x, p.y, r, Math.PI / 6);
+        g.poly(basePts, true)
+          .fill({ color: baseFill, alpha: 0.74 + flash * 0.22 })
+          .stroke({ color: rimCol, width: 2.2, alpha: 0.9 });
+
+        // Elevated crown + facet ridge seams
+        const crownPts = drawHex(p.x, topY, r * 0.72, Math.PI / 6);
+        g.poly(crownPts, true)
+          .fill({ color: crownFill, alpha: 0.56 + flash * 0.34 })
+          .stroke({ color: PALETTE.white, width: 1.3, alpha: 0.78 });
+
+        for (let k = 0; k < 6; k += 1) {
+          const bx = basePts[k * 2];
+          const by = basePts[k * 2 + 1];
+          const cx = crownPts[k * 2];
+          const cy = crownPts[k * 2 + 1];
+          if (bx !== undefined && by !== undefined && cx !== undefined && cy !== undefined) {
+            g.moveTo(bx, by)
+              .lineTo(cx, cy)
+              .stroke({ color: PALETTE.cyanBright, width: 1.1, alpha: 0.48 });
+          }
+        }
+
+        // Glint highlight diamond
+        drawDiamond(g, p.x - r * 0.12, topY - r * 0.14, r * 0.34, Math.PI * 0.25);
+        g.fill({ color: PALETTE.white, alpha: 0.32 * pulse + flash * 0.45 });
+
+        // Progressive fracture crack lines when damaged
+        if (hpRatio < 0.85) {
+          g.moveTo(p.x - r * 0.45, topY - r * 0.2)
+            .lineTo(p.x - r * 0.08, topY + r * 0.08)
+            .lineTo(p.x + r * 0.18, topY - r * 0.18)
+            .stroke({ color: PALETTE.white, width: 1.6, alpha: 0.9 });
+        }
+        if (hpRatio < 0.55) {
+          g.moveTo(p.x - r * 0.08, topY + r * 0.08)
+            .lineTo(p.x + r * 0.48, topY + r * 0.36)
+            .moveTo(p.x - r * 0.08, topY + r * 0.08)
+            .lineTo(p.x - r * 0.26, topY + r * 0.56)
+            .stroke({ color: PALETTE.white, width: 1.7, alpha: 0.95 });
+        }
+        if (hpRatio < 0.3) {
+          g.moveTo(p.x + r * 0.18, topY - r * 0.18)
+            .lineTo(p.x + r * 0.54, topY - r * 0.42)
+            .stroke({ color: PALETTE.cyanBright, width: 1.8, alpha: 0.95 });
+        }
+
+        // Compact HP bar when damaged
+        if (maxHp > 0 && hp < maxHp) {
+          const bw = Math.max(30, r * 1.45);
+          const bh = 4;
+          const bx = p.x - bw * 0.5;
+          const by = p.y + r + 7;
+          g.roundRect(bx - 1, by - 1, bw + 2, bh + 2, 2).fill({
+            color: PALETTE.obsidianDeep,
+            alpha: 0.88,
+          });
+          if (hpRatio > 0) {
+            g.roundRect(bx, by, bw * hpRatio, bh, 1.5).fill({
+              color: PALETTE.cyanBright,
+              alpha: 0.95,
+            });
+          }
+        }
+        continue;
+      }
+
+      if (kind === "heat_vent") {
+        const heatPulse = 0.5 + 0.5 * Math.sin(time * 5.2 + i * 1.9);
+        const topY = p.y - Math.min(8, p.height * 0.16);
+        const housingPts: number[] = [];
+        for (let k = 0; k < 8; k += 1) {
+          const a = Math.PI / 8 + (k / 8) * Math.PI * 2;
+          housingPts.push(p.x + Math.cos(a) * r, p.y + Math.sin(a) * r);
+        }
+        const rimCol = lerpColor(PALETTE.amberCore, PALETTE.white, flash);
+        const coreCol = lerpColor(
+          lerpColor(PALETTE.crimsonCore, PALETTE.amberBright, 0.28 + heatPulse * 0.48),
+          PALETTE.white,
+          flash * 0.72,
+        );
+
+        // Pulsing furnace under-glow
+        g.circle(p.x, p.y, r + 9 + heatPulse * 4).fill({
+          color: PALETTE.crimsonCore,
+          alpha: 0.16 + heatPulse * 0.08 + flash * 0.18,
+        });
+
+        // Heavy octagonal industrial housing
+        g.poly(housingPts, true)
+          .fill({ color: lerpColor(0x281617, PALETTE.white, flash * 0.35), alpha: 0.98 })
+          .stroke({ color: rimCol, width: 2.6, alpha: 0.92 });
+
+        // Recessed molten heat vent core
+        g.circle(p.x, topY, r * 0.66)
+          .fill({ color: coreCol, alpha: 0.92 })
+          .stroke({ color: PALETTE.crimsonDeep, width: 2 });
+        g.circle(p.x, topY, r * (0.34 + heatPulse * 0.1)).fill({
+          color: PALETTE.amberBright,
+          alpha: 0.88,
+        });
+
+        // Industrial dark metallic vent grate bars
+        const grateHalf = r * 0.62;
+        for (const offset of [-0.32, 0, 0.32]) {
+          const gy = topY + r * offset;
+          const chord = Math.sqrt(Math.max(0, grateHalf * grateHalf - (r * offset) ** 2));
+          g.moveTo(p.x - chord, gy)
+            .lineTo(p.x + chord, gy)
+            .stroke({ color: PALETTE.obsidianDeep, width: 2.8, alpha: 0.88 });
+        }
+        g.circle(p.x, topY, r * 0.66).stroke({
+          color: PALETTE.obsidianDeep,
+          width: 2.2,
+          alpha: 0.9,
+        });
+
+        // Rivet highlights around housing
+        for (let k = 0; k < 4; k += 1) {
+          const ra = (k / 4) * Math.PI * 2 + Math.PI * 0.25;
+          g.circle(p.x + Math.cos(ra) * (r * 0.84), p.y + Math.sin(ra) * (r * 0.84), 2.1).fill({
+            color: PALETTE.amberBright,
+            alpha: 0.72,
+          });
+        }
+
+        // Progressive glowing rupture cracks when damaged
+        if (hpRatio < 0.85) {
+          g.moveTo(p.x - r * 0.56, topY - r * 0.18)
+            .lineTo(p.x - r * 0.08, topY + r * 0.05)
+            .lineTo(p.x + r * 0.28, topY - r * 0.3)
+            .stroke({ color: PALETTE.white, width: 1.8, alpha: 0.9 });
+        }
+        if (hpRatio < 0.5) {
+          g.moveTo(p.x - r * 0.08, topY + r * 0.05)
+            .lineTo(p.x + r * 0.52, topY + r * 0.42)
+            .moveTo(p.x - r * 0.08, topY + r * 0.05)
+            .lineTo(p.x - r * 0.42, topY + r * 0.48)
+            .stroke({ color: PALETTE.amberBright, width: 2, alpha: 0.96 });
+        }
+
+        // Always subtly visible HP bar so players spot Heat Vents as priority targets
+        if (maxHp > 0) {
+          const bw = Math.max(36, r * 1.65);
+          const bh = 4.5;
+          const bx = p.x - bw * 0.5;
+          const by = p.y + r + 7;
+          const barAlpha = hp < maxHp ? 0.96 : 0.65;
+          g.roundRect(bx - 1, by - 1, bw + 2, bh + 2, 2).fill({
+            color: PALETTE.obsidianDeep,
+            alpha: hp < maxHp ? 0.92 : 0.68,
+          });
+          if (hpRatio > 0) {
+            g.roundRect(bx, by, bw * hpRatio, bh, 1.5).fill({
+              color: lerpColor(PALETTE.crimsonCore, PALETTE.amberBright, 0.45),
+              alpha: barAlpha,
+            });
+          }
+        }
+        continue;
+      }
+
+      // Default "obsidian" pillar
       g.poly(drawHex(p.x, p.y, r, Math.PI / 6), true)
         .fill({ color: PALETTE.obsidianLight, alpha: 0.96 })
         .stroke({ color: PALETTE.borderGlowCyan, width: 1.8, alpha: 0.42 });

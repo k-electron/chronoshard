@@ -317,9 +317,11 @@ describe("Arena Simulation", () => {
     // Drop below 66%
     applyDamageToEnemy(arena, boss, Math.round(boss.maxHp * 0.48), "chrono", false, [], rng);
     expect(boss.phase).toBe(2);
+    expect(boss.aiState).toBe("phase_shift");
     expect(arena.events.some((e) => e.type === "bossPhase" && e.phase === 2)).toBe(true);
 
-    // Drop below 33%
+    // Exit phase_shift before delivering Phase 3 burst
+    boss.aiState = "move";
     applyDamageToEnemy(arena, boss, Math.round(boss.maxHp * 0.45), "pyro", false, [], rng);
     expect(boss.phase).toBe(3);
     expect(arena.events.some((e) => e.type === "bossPhase" && e.phase === 3)).toBe(true);

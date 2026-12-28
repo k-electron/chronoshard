@@ -18,14 +18,13 @@ function pickNodeTypeForRow(
   if (row === 0) return "combat";
   if (row === ROWS_PER_ACT - 1) return "boss";
 
-  // Pre-boss row favors a rest/prep beat (forge/vault/event) plus combat/elite option
+  // Pre-boss row strictly guarantees a rest/prep beat (forge/vault/event — never elite)
   if (row === ROWS_PER_ACT - 2) {
     return weightedPick<MapNodeType>(
       [
-        { item: "forge", weight: 40 },
+        { item: "forge", weight: 50 },
         { item: "vault", weight: 25 },
-        { item: "event", weight: 20 },
-        { item: "elite", weight: 15 },
+        { item: "event", weight: 25 },
       ],
       rng,
     );
@@ -167,6 +166,20 @@ export function generateActMap(
     for (const node of next) {
       node.prevIds.sort();
     }
+
+    // 4) Prevent consecutive elite -> elite edges on rows 2..3 for smooth pacing
+    if (r + 1 < ROWS_PER_ACT - 2) {
+      for (const node of next) {
+        if (node.type === "elite") {
+          const hasEliteParent = node.prevIds.some(
+            (pid) => curr.find((c) => c.id === pid)?.type === "elite",
+          );
+          if (hasEliteParent) {
+            node.type = rng.next() < 0.6 ? "combat" : "event";
+          }
+        }
+      }
+    }
   }
 
   const nodes = rows.flat();
@@ -265,4 +278,51 @@ export function validateActMap(map: ActMap): boolean {
   if (backwardReach.size !== map.nodes.length) return false;
 
   return true;
+}
+
+/**
+ * Acceptance check enforcing Stage 1 level-design pacing guarantees:
+ * 1) Graph is valid & fully connected to row 0 and boss.
+ * 2) Row 0 nodes are all combat.
+ * 3) Pre-boss row (rows - 2) contains strictly forge/vault/event (no elite or combat).
+ * 4) Pre-boss row includes at least 1 forge.
+ * 5) No edge directly connects an elite node to another elite node.
+ */
+export function checkMapPacing(map: ActMap): { ok: boolean; reason?: string } {
+  if (!validateActMap(map)) {
+    return { ok: false, reason: "Map graph failed reachability validation" };
+  }
+  const byId = new Map<string, MapNode>();
+  for (const node of map.nodes) {
+    byId.set(node.id, node);
+  }
+  const row0 = map.nodes.filter((n) => n.row === 0);
+  if (row0.some((n) => n.type !== "combat")) {
+    return { ok: false, reason: "Row 0 must contain only combat nodes" };
+  }
+  const preBossRow = map.nodes.filter((n) => n.row === map.rows - 2);
+  if (preBossRow.length === 0) {
+    return { ok: false, reason: "Missing pre-boss row" };
+  }
+  for (const node of preBossRow) {
+    if (node.type !== "forge" && node.type !== "vault" && node.type !== "event") {
+      return {
+        ok: false,
+        reason: `Pre-boss node ${node.id} must be forge/vault/event, got ${node.type}`,
+      };
+    }
+  }
+  if (!preBossRow.some((n) => n.type === "forge")) {
+    return { ok: false, reason: "Pre-boss row must contain at least 1 forge" };
+  }
+  for (const node of map.nodes) {
+    if (node.type !== "elite") continue;
+    for (const nextId of node.nextIds) {
+      const next = byId.get(nextId);
+      if (next?.type === "elite") {
+        return { ok: false, reason: `Back-to-back elite edge ${node.id} -> ${next.id}` };
+      }
+    }
+  }
+  return { ok: true };
 }

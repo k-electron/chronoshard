@@ -23,6 +23,7 @@ import {
   forgePurgeCard,
   forgeRerollRelic,
   forgeUpgradeCard,
+  getAspectLoadoutDef,
   getCardDef,
   getCardStats,
   getSelectableNodeIds,
@@ -36,15 +37,18 @@ import {
   reorderRelic,
   selectAscension,
   selectAspect,
+  selectAspectLoadout,
   selectMapNode,
   skipReward,
   stepRun,
   unlockAspect,
+  unlockAspectLoadout,
   updateSettings,
   validateSave,
 } from "./sim/index.js";
 import type {
   AspectId,
+  AspectLoadoutId,
   GameSettings,
   RunState,
   SanctumSave,
@@ -723,6 +727,26 @@ async function bootstrap(): Promise<void> {
         audio.playRewardSelect();
         persistSave(save, storage);
         ui.showToast(`Unlocked ${aspect}!`, "amber");
+        syncUi(true);
+      } else {
+        ui.showToast("Not enough Chronodust.", "danger");
+      }
+    },
+    onSelectLoadout: (aspect: AspectId, loadout: AspectLoadoutId) => {
+      if (selectAspectLoadout(save, aspect, loadout)) {
+        const def = getAspectLoadoutDef(aspect, loadout);
+        audio.playUiClick();
+        persistSave(save, storage);
+        ui.showToast(`Equipped ${def.name} loadout.`, "success");
+        syncUi(true);
+      }
+    },
+    onUnlockLoadout: (aspect: AspectId, loadout: AspectLoadoutId) => {
+      if (unlockAspectLoadout(save, aspect, loadout)) {
+        const def = getAspectLoadoutDef(aspect, loadout);
+        audio.playRewardSelect();
+        persistSave(save, storage);
+        ui.showToast(`Unlocked ${def.name}!`, "amber");
         syncUi(true);
       } else {
         ui.showToast("Not enough Chronodust.", "danger");

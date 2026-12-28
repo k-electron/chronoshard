@@ -1,4 +1,10 @@
-import { type ReactionKind, TIME_SCALE_SLOW, type VfxEvent } from "../sim/types";
+import {
+  type PillarKind,
+  type ReactionKind,
+  TIME_SCALE_SLOW,
+  type TelegraphType,
+  type VfxEvent,
+} from "../sim/types";
 
 const MIN_FILTER_HZ = 900;
 const MAX_FILTER_HZ = 18000;
@@ -49,6 +55,7 @@ export class AudioEngine {
   private lastGrazeAt = 0;
   private lastShockwaveAt = 0;
   private lastHoverAt = 0;
+  private lastShieldDeflectAt = 0;
 
   unlock(): void {
     if (this.destroyed) return;
@@ -388,7 +395,7 @@ export class AudioEngine {
           this.playTutorialStep(ev.completed);
           break;
         case "telegraphFire":
-          this.playTelegraphFire();
+          this.playTelegraphFire(ev.telegraphType);
           break;
         case "bossPhase":
           this.playBossPhase();
@@ -410,6 +417,18 @@ export class AudioEngine {
             this.lastShockwaveAt = nowMs;
             this.playShockwave(ev.radius);
           }
+          break;
+        case "pillarBreak":
+          this.playPillarBreak(ev.kind);
+          break;
+        case "shieldDeflect":
+          if (nowMs - this.lastShieldDeflectAt >= 70) {
+            this.lastShieldDeflectAt = nowMs;
+            this.playShieldDeflect();
+          }
+          break;
+        case "summon":
+          this.playSummon();
           break;
       }
     }
@@ -579,9 +598,33 @@ export class AudioEngine {
     }
   }
 
-  private playTelegraphFire(): void {
+  private playTelegraphFire(telegraphType?: TelegraphType): void {
     const jitter = 0.94 + Math.random() * 0.12;
-    this.playTone(460 * jitter, 240 * jitter, 0.085, 0.085, "sawtooth", this.sfxGain);
+    switch (telegraphType) {
+      case "laser_sweep":
+        this.playTone(920 * jitter, 340 * jitter, 0.24, 0.14, "sawtooth", this.sfxGain);
+        this.playTone(1380 * jitter, 690 * jitter, 0.2, 0.1, "sine", this.sfxGain, 0.02);
+        this.playNoise(0.14, 4200, 1600, 0.08, "highpass", 1.2);
+        break;
+      case "gravity_well":
+        this.playTone(215 * jitter, 46, 0.38, 0.22, "sine", this.sfxGain);
+        this.playNoise(0.32, 820, 180, 0.13, "lowpass", 1.4);
+        break;
+      case "chrono_warp":
+        this.playTone(587.33 * jitter, 415.3 * jitter, 0.22, 0.12, "triangle", this.sfxGain);
+        this.playTone(880 * jitter, 1046.5 * jitter, 0.24, 0.09, "sine", this.sfxGain, 0.04);
+        break;
+      case "lava_zone":
+        this.playTone(175 * jitter, 62, 0.26, 0.18, "sawtooth", this.sfxGain);
+        this.playNoise(0.24, 1200, 340, 0.13, "bandpass", 1.1);
+        break;
+      case "summon":
+        this.playTone(220 * jitter, 360 * jitter, 0.16, 0.1, "sine", this.sfxGain);
+        break;
+      default:
+        this.playTone(460 * jitter, 240 * jitter, 0.085, 0.085, "sawtooth", this.sfxGain);
+        break;
+    }
   }
 
   private playBossPhase(): void {
@@ -669,6 +712,44 @@ export class AudioEngine {
     } else {
       this.playTone(440, 587.33, 0.14, 0.11, "sine", this.uiGain);
     }
+  }
+
+  private playPillarBreak(kind: PillarKind): void {
+    const jitter = 0.94 + Math.random() * 0.12;
+    if (kind === "heat_vent") {
+      // Deep explosive metallic hiss & boom
+      this.playTone(145 * jitter, 36, 0.42, 0.28, "sawtooth", this.sfxGain);
+      this.playNoise(0.36, 1400, 260, 0.22, "bandpass", 1.0);
+      this.playNoise(0.44, 4600, 1600, 0.14, "highpass", 1.5, 0.05);
+      return;
+    }
+    if (kind === "crystal") {
+      // Glassy high crystalline shatter
+      this.playTone(1568 * jitter, 988 * jitter, 0.16, 0.14, "triangle", this.sfxGain);
+      this.playTone(2093 * jitter, 1318 * jitter, 0.14, 0.11, "sine", this.sfxGain, 0.025);
+      this.playTone(2637 * jitter, 1760 * jitter, 0.12, 0.08, "sine", this.sfxGain, 0.05);
+      this.playNoise(0.24, 5800, 1800, 0.16, "highpass", 1.6);
+      return;
+    }
+    this.playTone(180 * jitter, 60, 0.22, 0.18, "triangle", this.sfxGain);
+    this.playNoise(0.2, 1200, 280, 0.14, "lowpass", 1.1);
+  }
+
+  private playShieldDeflect(): void {
+    const jitter = 0.95 + Math.random() * 0.1;
+    // Short metallic damped clang
+    this.playTone(860 * jitter, 660 * jitter, 0.095, 0.14, "triangle", this.sfxGain);
+    this.playTone(1320 * jitter, 1180 * jitter, 0.08, 0.085, "sine", this.sfxGain, 0.008);
+    this.playNoise(0.045, 4200, 2200, 0.09, "highpass", 1.5);
+  }
+
+  private playSummon(): void {
+    const jitter = 0.96 + Math.random() * 0.08;
+    // Rising ethereal rift chime
+    this.playTone(293.66 * jitter, 587.33 * jitter, 0.28, 0.13, "sine", this.sfxGain);
+    this.playTone(440 * jitter, 880 * jitter, 0.26, 0.11, "triangle", this.sfxGain, 0.045);
+    this.playTone(1174.66 * jitter, 1318.5 * jitter, 0.2, 0.075, "sine", this.sfxGain, 0.09);
+    this.playNoise(0.26, 650, 2200, 0.09, "bandpass", 1.6);
   }
 
   playUiClick(): void {

@@ -1,6 +1,7 @@
 import {
   ALL_CARD_IDS,
   ALL_RELIC_IDS,
+  ASCENSION_MUTATORS,
   ENEMIES,
   getCardDef,
   getCardStats,
@@ -26,12 +27,20 @@ const ENEMY_COUNTER_TIPS: Record<EnemyArchetypeId, string> = {
     "Fast dasher; drop a Stasis Snare or Pyre Mine between you and the Stalker to lock it down.",
   weaver: "Strafe smoothly around wide spiral volleys and farm massive Graze Combo stacks.",
   leech: "Aggressive mid-range cone attacker; raise Aegis to trigger Reprisal knockback pulses.",
+  bulwark:
+    "Flank or Phase Dash behind its directional emerald front shield, or bypass it with AoE blasts and elemental reactions.",
+  splitter:
+    "Splits into 2 nimble Shardlings on death — save an AoE sweep or kite back before finishing it.",
+  conduit:
+    "Interrupt or burst down before its summon telegraph finishes spawning up to 2 Shardlings.",
+  shardling:
+    "Fast, fragile melee crystal dart — clear packs quickly with wide sweeps or piercing bolts.",
   boss_archon:
-    "Phase shifts at 66% & 33% HP grant shield and radial bursts. Hide behind pillars during shifts.",
+    "Take cover behind pillars to block sweeping lasers; Phase 2 restores shattered crystal cover.",
   boss_colossus:
-    "Massive ring barrages punish standing in one corner. Alternate dash + slow-mo sweeps.",
+    "Destroy glowing Heat Vents to strip slag armor and rupture shield/HP, and dodge molten lava pools.",
   boss_singularity:
-    "Final Act 3 guardian. Chain Stasis → Shatter and Fracture → Meltdown for peak DPS.",
+    "Dash out of violet Gravity Wells and avoid golden Chrono Warp fields that raise your slow-mo floor.",
 };
 
 const TRIGGER_LABELS: Record<RelicTrigger, string> = {
@@ -64,7 +73,7 @@ const MECHANIC_CARDS: readonly {
     badge: "1–4 · R",
     title: "Flux Energy & Hand Cycling",
     accent: "#22d3ee",
-    body: "Cast cards from your 4-card hand using <strong>Flux</strong> (regenerates even in slow-mo). Stuck with the wrong elements? Press <strong>R</strong> (or click Cycle) to spend <strong>15 Flux</strong> and draw a fresh 4-card hand (4s cooldown).",
+    body: "Cast cards from your 4-card hand using <strong>Flux</strong> (regenerates even in slow-mo). Stuck with the wrong elements? Press <strong>R</strong> (or click Cycle) to spend <strong>15 Flux</strong> (20 at A7+) and draw a fresh 4-card hand (4s cooldown).",
   },
   {
     icon: "»",
@@ -106,7 +115,7 @@ const MECHANIC_CARDS: readonly {
     badge: "META",
     title: "Sanctum, Aspects & Ascension",
     accent: "#a78bfa",
-    body: "Every run earns <strong>Chronodust</strong>. Spend it in The Sanctum to unlock <strong>Pyroclast</strong> and <strong>Aegis Warden</strong> Aspects, buy permanent Prism Upgrades, climb <strong>Ascension 1–10</strong>, or compete on the Daily Seeded Leaderboard.",
+    body: "Every run earns <strong>Chronodust</strong>. Spend it in The Sanctum to unlock <strong>Pyroclast</strong> and <strong>Aegis Warden</strong> Aspects, alternate starter Loadouts, permanent Prism Upgrades, and climb <strong>Ascension 1–10</strong>.",
   },
 ];
 
@@ -142,6 +151,22 @@ function renderMechanicsTab(): string {
         <strong class="tabular">50 DMG (×2.50)</strong>
       </div>
     </div>
+    <section class="codex-asc-section" aria-label="Ascension 1 to 10 Mutators">
+      <h3 class="codex-subhead">Ascension 1–10 Mutators <span class="codex-subnote">Cumulative — each tier stacks a new rule</span></h3>
+      <div class="codex-asc-grid">
+        ${ASCENSION_MUTATORS.map(
+          (m) => `
+            <div class="codex-asc-card">
+              <div class="codex-asc-head">
+                <span class="codex-asc-tier tabular">A${m.tier}</span>
+                <strong>${escapeHtml(m.name)}</strong>
+              </div>
+              <p>${escapeHtml(m.description)}</p>
+            </div>
+          `,
+        ).join("")}
+      </div>
+    </section>
   `;
 }
 
@@ -315,7 +340,7 @@ export function renderCodexModalHtml(
             <button type="button" class="btn btn-sm ${activeTab === "mechanics" ? "btn-primary" : "btn-ghost"}" data-action="codex-tab" data-tab="mechanics">Mechanics</button>
             <button type="button" class="btn btn-sm ${activeTab === "cards" ? "btn-primary" : "btn-ghost"}" data-action="codex-tab" data-tab="cards">Cards (${ALL_CARD_IDS.length})</button>
             <button type="button" class="btn btn-sm ${activeTab === "relics" ? "btn-primary" : "btn-ghost"}" data-action="codex-tab" data-tab="relics">Relics (${ALL_RELIC_IDS.length})</button>
-            <button type="button" class="btn btn-sm ${activeTab === "bestiary" ? "btn-primary" : "btn-ghost"}" data-action="codex-tab" data-tab="bestiary">Bestiary (11)</button>
+            <button type="button" class="btn btn-sm ${activeTab === "bestiary" ? "btn-primary" : "btn-ghost"}" data-action="codex-tab" data-tab="bestiary">Bestiary (${Object.keys(ENEMIES).length})</button>
           </div>
         </div>
 

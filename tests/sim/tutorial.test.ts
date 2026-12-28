@@ -45,8 +45,9 @@ describe("7-Stage Guided Tutorial (Chrono Crucible)", () => {
     setupTutorialStage(run, 1);
     expect(run.tutorial?.stageId).toBe("flux_casting");
 
-    // Cast 2 cards and clear enemies
+    // Cast 2 cards (respecting cast cadence cooldown) and clear enemies
     stepRun(run, { ...IDLE, castSlot: 0 }, 1 / 60);
+    for (let i = 0; i < 14; i += 1) stepRun(run, IDLE, 1 / 60);
     stepRun(run, { ...IDLE, castSlot: 1 }, 1 / 60);
     if (run.arena) {
       for (const e of run.arena.enemies) e.hp = 0;
@@ -106,7 +107,8 @@ describe("7-Stage Guided Tutorial (Chrono Crucible)", () => {
     expect(reorderRelic(run, 1, 0)).toBe(true);
     expect(run.tutorial?.reorderedInStage6).toBe(true);
 
-    // Now cast a Chrono card
+    // Advance past cast cooldown then cast a Chrono card
+    for (let i = 0; i < 14; i += 1) stepRun(run, IDLE, 1 / 60);
     stepRun(run, { ...IDLE, castSlot: 0 }, 1 / 60);
     expect(run.tutorial?.objectives.every((o) => o.done)).toBe(true);
   });

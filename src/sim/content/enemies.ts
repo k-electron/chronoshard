@@ -163,6 +163,87 @@ export const ENEMIES: Record<EnemyArchetypeId, EnemyDef> = {
     accentColor: "#99f6e4",
   },
 
+  bulwark: {
+    id: "bulwark",
+    name: "Aegis Bulwark",
+    isBoss: false,
+    isEliteEligible: true,
+    actMin: 1,
+    radius: 23,
+    maxHp: 105,
+    speed: 82,
+    contactDamage: 14,
+    projectileDamage: 13,
+    projectileSpeed: 240,
+    attackCooldown: 2.2,
+    telegraphDuration: 0.95,
+    preferredRange: 175,
+    telegraphType: "cone",
+    scoreValue: 135,
+    color: "#10b981",
+    accentColor: "#6ee7b7",
+  },
+  splitter: {
+    id: "splitter",
+    name: "Prism Splitter",
+    isBoss: false,
+    isEliteEligible: true,
+    actMin: 1,
+    radius: 21,
+    maxHp: 82,
+    speed: 118,
+    contactDamage: 12,
+    projectileDamage: 10,
+    projectileSpeed: 280,
+    attackCooldown: 1.9,
+    telegraphDuration: 0.8,
+    preferredRange: 210,
+    telegraphType: "orb_burst",
+    scoreValue: 125,
+    color: "#06b6d4",
+    accentColor: "#a5f3fc",
+  },
+  conduit: {
+    id: "conduit",
+    name: "Rift Conduit",
+    isBoss: false,
+    isEliteEligible: true,
+    actMin: 2,
+    radius: 21,
+    maxHp: 96,
+    speed: 78,
+    contactDamage: 10,
+    projectileDamage: 11,
+    projectileSpeed: 265,
+    attackCooldown: 3.1,
+    telegraphDuration: 1.15,
+    preferredRange: 305,
+    telegraphType: "summon",
+    scoreValue: 165,
+    color: "#a855f7",
+    accentColor: "#e9d5ff",
+  },
+  shardling: {
+    id: "shardling",
+    name: "Prism Shardling",
+    isBoss: false,
+    isEliteEligible: false,
+    actMin: 1,
+    radius: 12,
+    maxHp: 26,
+    speed: 168,
+    contactDamage: 9,
+    projectileDamage: 8,
+    projectileSpeed: 310,
+    attackCooldown: 1.6,
+    telegraphDuration: 0.65,
+    preferredRange: 120,
+    telegraphType: "charge",
+    scoreValue: 35,
+    color: "#67e8f9",
+    accentColor: "#f0f9ff",
+  },
+
   // ── 3 MULTI-PHASE ACT BOSSES ─────────────────────────────────────────────
   boss_archon: {
     id: "boss_archon",
@@ -171,7 +252,7 @@ export const ENEMIES: Record<EnemyArchetypeId, EnemyDef> = {
     isEliteEligible: false,
     actMin: 1,
     radius: 36,
-    maxHp: 460,
+    maxHp: 640,
     speed: 95,
     contactDamage: 18,
     projectileDamage: 14,
@@ -191,7 +272,7 @@ export const ENEMIES: Record<EnemyArchetypeId, EnemyDef> = {
     isEliteEligible: false,
     actMin: 2,
     radius: 42,
-    maxHp: 740,
+    maxHp: 1050,
     speed: 82,
     contactDamage: 22,
     projectileDamage: 16,
@@ -211,7 +292,7 @@ export const ENEMIES: Record<EnemyArchetypeId, EnemyDef> = {
     isEliteEligible: false,
     actMin: 3,
     radius: 44,
-    maxHp: 1080,
+    maxHp: 1650,
     speed: 105,
     contactDamage: 24,
     projectileDamage: 18,
@@ -255,33 +336,37 @@ export function getEncounterWaves(
     if (act <= 1) {
       return [
         [
-          { archetypeId: "charger", elite: true },
+          { archetypeId: "bulwark", elite: true },
           { archetypeId: "acolyte" },
           { archetypeId: "sniper" },
         ],
-        [{ archetypeId: "mortar", elite: true }, { archetypeId: "acolyte" }],
+        [{ archetypeId: "mortar", elite: true }, { archetypeId: "splitter" }],
       ];
     }
     if (act === 2) {
       return [
         [
-          { archetypeId: "prism", elite: true },
-          { archetypeId: "stalker" },
+          { archetypeId: "conduit", elite: true },
+          { archetypeId: "bulwark" },
           { archetypeId: "sniper" },
         ],
         [
           { archetypeId: "weaver", elite: true },
-          { archetypeId: "charger" },
+          { archetypeId: "splitter" },
           { archetypeId: "mortar" },
         ],
       ];
     }
     return [
-      [{ archetypeId: "leech", elite: true }, { archetypeId: "weaver" }, { archetypeId: "prism" }],
+      [
+        { archetypeId: "leech", elite: true },
+        { archetypeId: "conduit" },
+        { archetypeId: "bulwark" },
+      ],
       [
         { archetypeId: "stalker", elite: true },
         { archetypeId: "mortar", elite: true },
-        { archetypeId: "sniper" },
+        { archetypeId: "splitter" },
       ],
     ];
   }
@@ -289,25 +374,31 @@ export function getEncounterWaves(
   // Regular combat encounters scaled by Act and row
   if (act <= 1) {
     if (floorInAct <= 0) {
-      // Friendly Act 1 Floor 1 opener: 25-45s crisp win with dodging & combos
+      // Friendly Act 1 Floor 1 opener: crisp win with dodging & combos
       return [
         [{ archetypeId: "acolyte" }, { archetypeId: "acolyte" }],
         [{ archetypeId: "acolyte" }, { archetypeId: "charger" }, { archetypeId: "sniper" }],
       ];
     }
+    if (floorInAct % 2 === 1) {
+      return [
+        [{ archetypeId: "bulwark" }, { archetypeId: "acolyte" }],
+        [{ archetypeId: "splitter" }, { archetypeId: "sniper" }],
+      ];
+    }
     return [
-      [{ archetypeId: "acolyte" }, { archetypeId: "charger" }, { archetypeId: "acolyte" }],
-      [{ archetypeId: "sniper" }, { archetypeId: "mortar" }, { archetypeId: "acolyte" }],
+      [{ archetypeId: "acolyte" }, { archetypeId: "charger" }, { archetypeId: "splitter" }],
+      [{ archetypeId: "sniper" }, { archetypeId: "mortar" }, { archetypeId: "bulwark" }],
     ];
   }
   if (act === 2) {
     return [
-      [{ archetypeId: "prism" }, { archetypeId: "stalker" }, { archetypeId: "acolyte" }],
-      [{ archetypeId: "weaver" }, { archetypeId: "mortar" }, { archetypeId: "charger" }],
+      [{ archetypeId: "bulwark" }, { archetypeId: "conduit" }, { archetypeId: "acolyte" }],
+      [{ archetypeId: "splitter" }, { archetypeId: "mortar" }, { archetypeId: "stalker" }],
     ];
   }
   return [
-    [{ archetypeId: "leech" }, { archetypeId: "prism" }, { archetypeId: "sniper" }],
-    [{ archetypeId: "stalker" }, { archetypeId: "weaver" }, { archetypeId: "mortar" }],
+    [{ archetypeId: "leech" }, { archetypeId: "bulwark" }, { archetypeId: "conduit" }],
+    [{ archetypeId: "splitter" }, { archetypeId: "weaver" }, { archetypeId: "mortar" }],
   ];
 }

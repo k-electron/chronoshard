@@ -1,7 +1,15 @@
 import type { DailyChallengeInfo, LeaderboardEntry } from "../net/api.js";
-import { CYCLE_HAND_COST, evaluateDamageCascade, getCardDef, getCardStats } from "../sim/index.js";
+import {
+  CYCLE_HAND_COST,
+  evaluateDamageCascade,
+  getActiveAscensionMutators,
+  getCardDef,
+  getCardStats,
+  getCycleHandCost,
+} from "../sim/index.js";
 import type {
   AspectId,
+  AspectLoadoutId,
   CardInstance,
   GameSettings,
   RunState,
@@ -120,6 +128,8 @@ export interface UiActions {
   onChooseEvent(choiceId: string): void;
   onSelectAspect(aspect: AspectId): void;
   onUnlockAspect(aspect: AspectId): void;
+  onSelectLoadout(aspect: AspectId, loadout: AspectLoadoutId): void;
+  onUnlockLoadout(aspect: AspectId, loadout: AspectLoadoutId): void;
   onChangeAscension(delta: number): void;
   onBuyUpgrade(id: SanctumUpgradeId): void;
   onSetCallsign(callsign: string): void;
@@ -138,6 +148,7 @@ interface HudRefs {
   aegisBadge: HTMLElement;
   aegisText: HTMLElement;
   floorEl: HTMLElement;
+  ascBadgeEl: HTMLElement;
   scoreEl: HTMLElement;
   comboEl: HTMLElement;
   relicRackEl: HTMLElement;
@@ -553,6 +564,22 @@ export class UiManager {
         if (aspect) this.actions.onUnlockAspect(aspect);
         break;
       }
+      case "select-loadout": {
+        const aspect = actionEl.dataset.aspect as AspectId | undefined;
+        const loadout = actionEl.dataset.loadout as AspectLoadoutId | undefined;
+        if (aspect && (loadout === "standard" || loadout === "alternate")) {
+          this.actions.onSelectLoadout(aspect, loadout);
+        }
+        break;
+      }
+      case "unlock-loadout": {
+        const aspect = actionEl.dataset.aspect as AspectId | undefined;
+        const loadout = actionEl.dataset.loadout as AspectLoadoutId | undefined;
+        if (aspect && (loadout === "standard" || loadout === "alternate")) {
+          this.actions.onUnlockLoadout(aspect, loadout);
+        }
+        break;
+      }
       case "asc-change": {
         const delta = Number(actionEl.dataset.delta);
         if (Number.isFinite(delta)) this.actions.onChangeAscension(delta);
@@ -616,7 +643,7 @@ export class UiManager {
             </span>
           </div>
           <div class="hud-stats-row">
-            <span class="hud-stat">ACT/FL <strong id="hud-floor" class="tabular">1-1</strong></span>
+            <span class="hud-stat">ACT/FL <strong id="hud-floor" class="tabular">1-1</strong><span id="hud-asc-badge" class="hud-asc-badge tabular hidden"></span></span>
             <span class="hud-stat">SCORE <strong id="hud-score" class="tabular">0</strong></span>
             <span id="hud-combo" class="combo-badge inactive tabular" title="Combo grows on Kills and near-miss Grazes">0×</span>
           </div>
@@ -625,9 +652,9 @@ export class UiManager {
         <div id="hud-relic-rack" class="relic-rack glass-pill" aria-label="Equipped Prism Relics"></div>
 
         <div class="hud-top-right">
-          <div id="hud-time-flow" class="time-flow-pill" title="Time crawls at 5% while still, snaps to 100% when moving/dashing/casting" aria-live="off">
+          <div id="hud-time-flow" class="time-flow time-flow-pill" title="Time crawls at 5% while still, snaps to 100% when moving/dashing/casting" aria-live="off">
             <span class="tf-dot" aria-hidden="true"></span>
-            <span id="hud-time-flow-text" class="tabular">5% TACTICAL</span>
+            <span id="hud-time-flow-text" class="tabular">SLOW-MO 5%</span>
           </div>
           <button id="btn-hud-codex" type="button" class="btn btn-ghost btn-icon" data-action="open-codex" aria-label="Open Prism Codex" title="Prism Codex (C)">?</button>
           <button id="btn-hud-settings" type="button" class="btn btn-ghost btn-icon" data-action="open-settings" aria-label="Open settings" title="Settings">⚙</button>
@@ -677,7 +704,7 @@ export class UiManager {
               <span class="kbd">SPACE</span>
               <span id="hud-dash-text" class="tabular">READY</span>
             </div>
-            <button id="btn-cycle-hand" type="button" class="dash-pill cycle-btn" data-action="cycle-hand" title="Discard hand & draw 4 fresh cards (15 Flux, 4s CD)">
+            <button id="btn-cycle-hand" type="button" class="dash-pill cycle-btn" data-action="cycle-hand" title="Discard hand & draw 4 fresh cards (${CYCLE_HAND_COST} Flux, 4s CD)">
               <span class="kbd">R</span>
               <span id="hud-cycle-text" class="tabular">CYCLE · ${CYCLE_HAND_COST}</span>
             </button>
@@ -701,6 +728,7 @@ export class UiManager {
       aegisBadge: q("#hud-aegis-badge"),
       aegisText: q("#hud-aegis"),
       floorEl: q("#hud-floor"),
+      ascBadgeEl: q("#hud-asc-badge"),
       scoreEl: q("#hud-score"),
       comboEl: q("#hud-combo"),
       relicRackEl: q("#hud-relic-rack"),
@@ -748,15 +776,35 @@ export class UiManager {
       run.mode === "tutorial" && run.tutorial
         ? `T-${run.tutorial.stageIndex + 1}`
         : `${run.act}-${run.floor}`;
+    if (run.mode !== "tutorial" && run.ascension > 0) {
+      const mutTags = getActiveAscensionMutators(run.ascension)
+        .map((m) => `A${m.tier} ${m.name} (${m.shortTag})`)
+        .join(" · ");
+      refs.ascBadgeEl.textContent = `A${run.ascension}`;
+      refs.ascBadgeEl.title = `Ascension ${run.ascension}: ${mutTags}`;
+      refs.ascBadgeEl.classList.remove("hidden");
+    } else {
+      refs.ascBadgeEl.classList.add("hidden");
+      refs.ascBadgeEl.title = "";
+    }
     refs.scoreEl.textContent = run.score.toLocaleString();
 
     refs.comboEl.textContent = `${p.comboCount}×`;
     refs.comboEl.classList.toggle("inactive", p.comboCount <= 0);
 
+    const inWarp = Boolean(arena.inChronoWarp);
     const pct = Math.round(arena.timeScale * 100);
     const active = arena.timeScale > 0.3;
     refs.timeFlowEl.classList.toggle("active", active);
-    refs.timeFlowText.textContent = active ? `${pct}% KINETIC` : `${pct}% TACTICAL`;
+    refs.timeFlowEl.classList.toggle("warp", inWarp);
+    refs.timeFlowText.textContent = inWarp
+      ? "WARP FIELD!"
+      : active
+        ? `ACTIVE ${pct}%`
+        : `SLOW-MO ${pct}%`;
+    refs.timeFlowEl.title = inWarp
+      ? "Inside a golden Chrono Warp field — slow-mo floor raised to 38%!"
+      : "Time crawls at 5% while still, snaps to 100% when moving/dashing/casting";
 
     refs.muteBtn.textContent = snapshot.muted ? "🔇" : "🔊";
     refs.muteBtn.setAttribute("aria-pressed", snapshot.muted ? "true" : "false");
@@ -780,11 +828,13 @@ export class UiManager {
     refs.dashPillEl.classList.toggle("cooling", !dashReady);
     refs.dashTextEl.textContent = dashReady ? "READY" : `${p.dashCooldown.toFixed(1)}s`;
 
-    const cycleReady = p.cycleCooldown <= 0.02 && p.flux >= CYCLE_HAND_COST;
+    const cycleCost = getCycleHandCost(run.ascension);
+    const cycleReady = p.cycleCooldown <= 0.02 && p.flux >= cycleCost;
     refs.cycleBtn.disabled = !cycleReady;
     refs.cycleBtn.classList.toggle("cooling", !cycleReady);
+    refs.cycleBtn.title = `Discard hand & draw 4 fresh cards (${cycleCost} Flux, 4s CD)`;
     refs.cycleTextEl.textContent =
-      p.cycleCooldown > 0.05 ? `${p.cycleCooldown.toFixed(1)}s` : `CYCLE · ${CYCLE_HAND_COST}`;
+      p.cycleCooldown > 0.05 ? `${p.cycleCooldown.toFixed(1)}s` : `CYCLE · ${cycleCost}`;
 
     // Onboarding hint hidden in tutorial (Tutorial Briefing Bar takes its place)
     const showHint =
@@ -978,7 +1028,7 @@ export class UiManager {
       case "title":
         return `title:${snapshot.save.selectedAspect}:${snapshot.save.selectedAscension}:${snapshot.save.chronodust}:${snapshot.save.tutorialCompleted}:${snapshot.save.totalRuns}:${snapshot.controlsOpen}:${snapshot.daily?.date ?? ""}:${snapshot.daily?.modifierName ?? ""}:${snapshot.backend}`;
       case "sanctum":
-        return `sanctum:${snapshot.save.chronodust}:${snapshot.save.selectedAspect}:${snapshot.save.selectedAscension}:${snapshot.save.unlockedAspects.join(",")}:${JSON.stringify(snapshot.save.upgrades)}:${snapshot.save.callsign}:${snapshot.exportedSaveCode.length}`;
+        return `sanctum:${snapshot.save.chronodust}:${snapshot.save.selectedAspect}:${snapshot.save.selectedAscension}:${snapshot.save.unlockedAspects.join(",")}:${snapshot.save.unlockedLoadouts.join(",")}:${JSON.stringify(snapshot.save.selectedLoadouts)}:${JSON.stringify(snapshot.save.upgrades)}:${snapshot.save.callsign}:${snapshot.exportedSaveCode.length}`;
       case "map":
         return r
           ? `map:${r.act}:${r.currentNodeId ?? ""}:${r.visitedNodeIds.join(",")}:${r.hp}:${r.gold}:${r.relics.map((x) => x.uid).join(",")}:${r.lastEventResult ?? ""}`
@@ -1031,7 +1081,8 @@ export class UiManager {
       return `tutdone:${snapshot.tutorialBonusGranted}:${snapshot.run.reactionsTriggered}:${snapshot.run.maxHit}`;
     }
     if (snapshot.paused) {
-      return `pause:${snapshot.muted}`;
+      const cycleCost = snapshot.run ? getCycleHandCost(snapshot.run.ascension) : CYCLE_HAND_COST;
+      return `pause:${snapshot.muted}:${cycleCost}`;
     }
     if (snapshot.screen === "summary" && snapshot.run?.summary) {
       return `summary:${snapshot.run.summary.score}:${snapshot.submitState.status}:${snapshot.submitState.rank ?? ""}:${snapshot.submitState.message}`;
@@ -1124,7 +1175,8 @@ export class UiManager {
       return;
     }
     if (snapshot.paused) {
-      this.modalContainer.innerHTML = renderPauseModalHtml(snapshot.muted);
+      const cycleCost = snapshot.run ? getCycleHandCost(snapshot.run.ascension) : CYCLE_HAND_COST;
+      this.modalContainer.innerHTML = renderPauseModalHtml(snapshot.muted, cycleCost);
       return;
     }
     if (snapshot.screen === "summary" && snapshot.run?.summary) {

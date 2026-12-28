@@ -1,11 +1,21 @@
 import {
   ASPECT_ORDER,
+  LOADOUT_ORDER,
   getAspectDef,
+  getAspectLoadoutDef,
+  getLoadoutKey,
   getUpgradeCostForLevel,
   getUpgradeDef,
 } from "./content/aspects";
 import { hashSeed } from "./rng";
-import type { AspectId, GameSettings, RunSummary, SanctumSave, SanctumUpgradeId } from "./types";
+import type {
+  AspectId,
+  AspectLoadoutId,
+  GameSettings,
+  RunSummary,
+  SanctumSave,
+  SanctumUpgradeId,
+} from "./types";
 
 export const SAVE_VERSION = 1;
 export const SAVE_STORAGE_KEY = "chronoshard_sanctum_v1";
@@ -39,6 +49,18 @@ function clampUnit(v: unknown, fallback: number): number {
   return Math.max(0, Math.min(1, v));
 }
 
+function defaultUnlockedLoadouts(): string[] {
+  return ASPECT_ORDER.map((aspect) => getLoadoutKey(aspect, "standard"));
+}
+
+function defaultSelectedLoadouts(): Record<AspectId, AspectLoadoutId> {
+  return {
+    chronomancer: "standard",
+    pyroclast: "standard",
+    aegis: "standard",
+  };
+}
+
 export function createDefaultSave(profileId = "local_default", callsign = "Warden"): SanctumSave {
   return {
     version: SAVE_VERSION,
@@ -50,6 +72,8 @@ export function createDefaultSave(profileId = "local_default", callsign = "Warde
     bestScore: 0,
     bestAscension: 0,
     unlockedAspects: ["chronomancer"],
+    unlockedLoadouts: defaultUnlockedLoadouts(),
+    selectedLoadouts: defaultSelectedLoadouts(),
     upgrades: { ...DEFAULT_UPGRADES },
     selectedAspect: "chronomancer",
     selectedAscension: 0,
@@ -106,6 +130,36 @@ export function migrateSave(raw: unknown): SanctumSave {
       }
     }
     base.unlockedAspects = ASPECT_ORDER.filter((a) => valid.has(a));
+  }
+
+  const validLoadouts = new Set<string>(defaultUnlockedLoadouts());
+  if (Array.isArray(raw.unlockedLoadouts)) {
+    for (const item of raw.unlockedLoadouts) {
+      if (typeof item !== "string") continue;
+      const [asp, lo] = item.split(":");
+      if (
+        asp &&
+        lo &&
+        (ASPECT_ORDER as readonly string[]).includes(asp) &&
+        (LOADOUT_ORDER as readonly string[]).includes(lo)
+      ) {
+        validLoadouts.add(getLoadoutKey(asp as AspectId, lo as AspectLoadoutId));
+      }
+    }
+  }
+  base.unlockedLoadouts = Array.from(validLoadouts);
+
+  if (isRecord(raw.selectedLoadouts)) {
+    for (const aspect of ASPECT_ORDER) {
+      const candidate = raw.selectedLoadouts[aspect];
+      if (
+        typeof candidate === "string" &&
+        (LOADOUT_ORDER as readonly string[]).includes(candidate) &&
+        validLoadouts.has(getLoadoutKey(aspect, candidate as AspectLoadoutId))
+      ) {
+        base.selectedLoadouts[aspect] = candidate as AspectLoadoutId;
+      }
+    }
   }
 
   if (isRecord(raw.upgrades)) {
@@ -353,6 +407,41 @@ export function unlockAspect(save: SanctumSave, aspect: AspectId): boolean {
 export function selectAspect(save: SanctumSave, aspect: AspectId): boolean {
   if (!save.unlockedAspects.includes(aspect)) return false;
   save.selectedAspect = aspect;
+  return true;
+}
+
+export function isLoadoutUnlocked(
+  save: SanctumSave,
+  aspect: AspectId,
+  loadout: AspectLoadoutId,
+): boolean {
+  if (loadout === "standard") return true;
+  return save.unlockedLoadouts.includes(getLoadoutKey(aspect, loadout));
+}
+
+export function unlockAspectLoadout(
+  save: SanctumSave,
+  aspect: AspectId,
+  loadout: AspectLoadoutId,
+): boolean {
+  if (!save.unlockedAspects.includes(aspect)) return false;
+  if (isLoadoutUnlocked(save, aspect, loadout)) return true;
+  const def = getAspectLoadoutDef(aspect, loadout);
+  if (save.chronodust < def.unlockCost) return false;
+  save.chronodust -= def.unlockCost;
+  save.unlockedLoadouts.push(getLoadoutKey(aspect, loadout));
+  save.selectedLoadouts[aspect] = loadout;
+  return true;
+}
+
+export function selectAspectLoadout(
+  save: SanctumSave,
+  aspect: AspectId,
+  loadout: AspectLoadoutId,
+): boolean {
+  if (!save.unlockedAspects.includes(aspect)) return false;
+  if (!isLoadoutUnlocked(save, aspect, loadout)) return false;
+  save.selectedLoadouts[aspect] = loadout;
   return true;
 }
 

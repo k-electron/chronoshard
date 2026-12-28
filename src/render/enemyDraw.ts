@@ -54,7 +54,7 @@ export function drawEnemyEntity(
     alpha: isTelegraphing ? 0.22 + telegraphPulse * 0.14 : 0.14,
   });
 
-  // Distinct geometric silhouettes for all 8 regular archetypes + 3 bosses
+  // Distinct geometric silhouettes for all 12 regular archetypes + 3 bosses
   switch (enemy.archetypeId) {
     case "acolyte": {
       const pts = [
@@ -232,6 +232,199 @@ export function drawEnemyEntity(
         color: PALETTE.white,
         alpha: 0.95,
       });
+      break;
+    }
+
+    case "bulwark": {
+      // Heavy hexagonal emerald-obsidian armored sentinel
+      g.poly(regularPolygon(x, y, r * 1.06, 6, ang), true)
+        .fill({ color: PALETTE.obsidianMid, alpha: 0.96 })
+        .stroke({ color: rimColor, width: 2.8 });
+      g.poly(regularPolygon(x, y, r * 0.72, 6, ang), true)
+        .fill({ color: fillColor, alpha: 0.9 })
+        .stroke({ color: PALETTE.obsidianDeep, width: 1.6 });
+
+      // Subtle exposed rear core indicator inviting flanking attacks
+      const rearX = x + Math.cos(ang + Math.PI) * (r * 0.66);
+      const rearY = y + Math.sin(ang + Math.PI) * (r * 0.66);
+      g.poly(regularPolygon(rearX, rearY, 4.6, 4, ang + Math.PI), true).fill({
+        color: PALETTE.amberBright,
+        alpha: 0.85,
+      });
+      g.circle(x, y, r * 0.24).fill({ color: PALETTE.emeraldBright, alpha: 0.92 });
+
+      // Bright glowing directional frontal shield arc
+      const shieldArc = enemy.frontShieldArc ?? 1.45;
+      const startA = ang - shieldArc * 0.5;
+      const endA = ang + shieldArc * 0.5;
+      const shieldR = r + 9;
+      const rimWhite = lerpColor(
+        PALETTE.emeraldBright,
+        PALETTE.white,
+        0.58 + telegraphPulse * 0.25,
+      );
+
+      g.moveTo(x + Math.cos(startA) * (shieldR - 1), y + Math.sin(startA) * (shieldR - 1))
+        .arc(x, y, shieldR - 1, startA, endA)
+        .stroke({
+          color: PALETTE.emeraldCore,
+          width: 9,
+          alpha: 0.24 + 0.08 * Math.sin(time * 5.2),
+        });
+      g.moveTo(x + Math.cos(startA) * shieldR, y + Math.sin(startA) * shieldR)
+        .arc(x, y, shieldR, startA, endA)
+        .stroke({
+          color: PALETTE.emeraldCore,
+          width: 4.4,
+          alpha: 0.92,
+        });
+      g.moveTo(x + Math.cos(startA) * (shieldR + 2), y + Math.sin(startA) * (shieldR + 2))
+        .arc(x, y, shieldR + 2, startA, endA)
+        .stroke({
+          color: rimWhite,
+          width: 2.2,
+          alpha: 0.98,
+        });
+
+      // Shield end-cap facets for crisp arc silhouette
+      for (const edgeA of [startA, endA]) {
+        g.moveTo(x + Math.cos(edgeA) * (r + 3), y + Math.sin(edgeA) * (r + 3))
+          .lineTo(x + Math.cos(edgeA) * (shieldR + 4.5), y + Math.sin(edgeA) * (shieldR + 4.5))
+          .stroke({ color: PALETTE.white, width: 2, alpha: 0.9 });
+      }
+      break;
+    }
+
+    case "conduit": {
+      // Floating violet triple-ring summoning obelisk with orbiting rift runes
+      const spin = time * (isTelegraphing ? 2.4 : 0.95);
+      g.poly(regularPolygon(x, y, r * 1.18, 6, spin), true).stroke({
+        color: rimColor,
+        width: 1.6,
+        alpha: 0.56 + telegraphPulse * 0.28,
+      });
+      g.poly(regularPolygon(x, y, r * 0.92, 6, -spin * 1.3), true).stroke({
+        color: fillColor,
+        width: 2.2,
+        alpha: 0.85,
+      });
+      g.poly(regularPolygon(x, y, r * 0.66, 3, spin * 1.7), true).stroke({
+        color: PALETTE.white,
+        width: 1.4,
+        alpha: 0.72,
+      });
+
+      // Central faceted obelisk spire
+      const bob = Math.sin(time * 3.8) * 1.8;
+      const oy = y + bob;
+      const spirePts = [x, oy - r * 0.78, x + r * 0.42, oy, x, oy + r * 0.72, x - r * 0.42, oy];
+      g.poly(spirePts, true)
+        .fill({ color: PALETTE.obsidianMid, alpha: 0.96 })
+        .stroke({ color: rimColor, width: 2.2 });
+      g.poly([x, oy - r * 0.48, x + r * 0.24, oy, x, oy + r * 0.44, x - r * 0.24, oy], true).fill({
+        color: fillColor,
+        alpha: 0.92,
+      });
+      g.circle(x, oy - r * 0.08, r * (0.16 + telegraphPulse * 0.08)).fill({
+        color: PALETTE.white,
+        alpha: 0.98,
+      });
+
+      // Orbiting rift runes
+      const runeCount = 4;
+      const runeR = r * 1.12 + telegraphPulse * 4;
+      for (let i = 0; i < runeCount; i += 1) {
+        const a = -spin * 1.2 + (i / runeCount) * Math.PI * 2;
+        const rx = x + Math.cos(a) * runeR;
+        const ry = y + Math.sin(a) * runeR;
+        g.poly(regularPolygon(rx, ry, 4.2, 4, a), true)
+          .fill({ color: i % 2 === 0 ? PALETTE.violetBright : fillColor, alpha: 0.95 })
+          .stroke({ color: PALETTE.white, width: 0.9, alpha: 0.85 });
+      }
+      break;
+    }
+
+    case "splitter": {
+      // Twin-core cyan crystalline prism visibly bisected along a fracture seam
+      const hpRatio = enemy.maxHp > 0 ? Math.max(0, Math.min(1, enemy.hp / enemy.maxHp)) : 1;
+      const seamAngle = ang + Math.PI * 0.5;
+      const sx = Math.cos(seamAngle);
+      const sy = Math.sin(seamAngle);
+      const fx = Math.cos(ang);
+      const fy = Math.sin(ang);
+      const gap = 2.4 + (1 - hpRatio) * 1.8 + telegraphPulse * 1.4;
+
+      // Left crystal half
+      const leftPts = [
+        x - sx * gap + fx * (r * 1.12),
+        y - sy * gap + fy * (r * 1.12),
+        x - sx * (gap + r * 0.96) + fx * (r * 0.16),
+        y - sy * (gap + r * 0.96) + fy * (r * 0.16),
+        x - sx * (gap + r * 0.72) - fx * (r * 0.88),
+        y - sy * (gap + r * 0.72) - fy * (r * 0.88),
+        x - sx * gap - fx * (r * 1.04),
+        y - sy * gap - fy * (r * 1.04),
+      ];
+      g.poly(leftPts, true)
+        .fill({ color: PALETTE.obsidianMid, alpha: 0.94 })
+        .stroke({ color: rimColor, width: 2.2 });
+
+      // Right crystal half
+      const rightPts = [
+        x + sx * gap + fx * (r * 1.12),
+        y + sy * gap + fy * (r * 1.12),
+        x + sx * (gap + r * 0.96) + fx * (r * 0.16),
+        y + sy * (gap + r * 0.96) + fy * (r * 0.16),
+        x + sx * (gap + r * 0.72) - fx * (r * 0.88),
+        y + sy * (gap + r * 0.72) - fy * (r * 0.88),
+        x + sx * gap - fx * (r * 1.04),
+        y + sy * gap - fy * (r * 1.04),
+      ];
+      g.poly(rightPts, true)
+        .fill({ color: PALETTE.obsidianMid, alpha: 0.94 })
+        .stroke({ color: rimColor, width: 2.2 });
+
+      // Twin glowing cores foreshadowing split
+      for (const side of [-1, 1]) {
+        const cx = x + sx * side * (gap + r * 0.42);
+        const cy = y + sy * side * (gap + r * 0.42);
+        g.poly(regularPolygon(cx, cy, r * 0.34, 4, ang), true).fill({
+          color: fillColor,
+          alpha: 0.92,
+        });
+        g.circle(cx, cy, r * 0.16).fill({ color: PALETTE.white, alpha: 0.96 });
+      }
+
+      // Jagged bright fracture seam down the middle
+      const z = r * 0.12;
+      g.moveTo(x - fx * (r * 1.05), y - fy * (r * 1.05))
+        .lineTo(x + sx * z - fx * (r * 0.35), y + sy * z - fy * (r * 0.35))
+        .lineTo(x - sx * z + fx * (r * 0.25), y - sy * z + fy * (r * 0.25))
+        .lineTo(x + fx * (r * 1.12), y + fy * (r * 1.12))
+        .stroke({ color: PALETTE.white, width: 1.8 + telegraphPulse * 0.8, alpha: 0.95 });
+      break;
+    }
+
+    case "shardling": {
+      // Sleek, fast miniature cyan crystal dart
+      const nose = r * 1.48;
+      const fin = r * 0.92;
+      const pts = [
+        x + Math.cos(ang) * nose,
+        y + Math.sin(ang) * nose,
+        x + Math.cos(ang + 2.32) * fin,
+        y + Math.sin(ang + 2.32) * fin,
+        x + Math.cos(ang + Math.PI) * (r * 0.42),
+        y + Math.sin(ang + Math.PI) * (r * 0.42),
+        x + Math.cos(ang - 2.32) * fin,
+        y + Math.sin(ang - 2.32) * fin,
+      ];
+      g.poly(pts, true)
+        .fill({ color: fillColor, alpha: 0.94 })
+        .stroke({ color: rimColor, width: 1.6 });
+      g.moveTo(x - Math.cos(ang) * (r * 0.2), y - Math.sin(ang) * (r * 0.2))
+        .lineTo(x + Math.cos(ang) * (r * 1.08), y + Math.sin(ang) * (r * 1.08))
+        .stroke({ color: PALETTE.white, width: 1.5, alpha: 0.95 });
       break;
     }
 

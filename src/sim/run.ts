@@ -1,11 +1,7 @@
 import { createArena, stepArena } from "./arena";
-import { getAspectDef, getUpgradeDef } from "./content/aspects";
-import {
-  getCardDef,
-  getCardsByRarity,
-  getStarterDeckIds,
-  rollCardRewardIds,
-} from "./content/cards";
+import { getAscensionModifiers } from "./content/ascension";
+import { getAspectDef, getAspectLoadoutDef, getUpgradeDef } from "./content/aspects";
+import { getCardDef, getCardsByRarity, rollCardRewardIds } from "./content/cards";
 import { pickRandomEvent } from "./content/events";
 import { createRelicInstance, rollRelicDefId, rollRelicRarity } from "./content/relics";
 import { generateAllActMaps, getNodeById, getSelectableNodeIds } from "./mapGen";
@@ -14,6 +10,7 @@ import { type SeededRng, createRng, deriveSeed, getDailySeed, hashSeed, pickOne 
 import { notifyTutorialRelicReorder, stepTutorialRun } from "./tutorial";
 import type {
   AspectId,
+  AspectLoadoutId,
   CardInstance,
   DailyModifier,
   InputState,
@@ -30,6 +27,7 @@ export interface CreateRunOptions {
   mode?: "standard" | "daily";
   dailyDate?: string;
   aspect?: AspectId;
+  loadout?: AspectLoadoutId;
   ascension?: number;
   save?: SanctumSave;
   startTimeMs?: number;
@@ -93,6 +91,9 @@ export function createRun(options: CreateRunOptions = {}): RunState {
   }
 
   const aspect: AspectId = options.aspect ?? options.save?.selectedAspect ?? "chronomancer";
+  const loadout: AspectLoadoutId =
+    options.loadout ?? options.save?.selectedLoadouts?.[aspect] ?? "standard";
+  const loadoutDef = getAspectLoadoutDef(aspect, loadout);
   const ascension = Math.max(
     0,
     Math.min(10, options.ascension ?? options.save?.selectedAscension ?? 0),
@@ -122,6 +123,7 @@ export function createRun(options: CreateRunOptions = {}): RunState {
     dailyDate,
     dailyModifier,
     aspect,
+    loadout,
     ascension,
     act: 1,
     floor: 0,
@@ -166,8 +168,8 @@ export function createRun(options: CreateRunOptions = {}): RunState {
     summary: null,
   };
 
-  // Build starter deck
-  for (const defId of getStarterDeckIds(aspect)) {
+  // Build starter deck from selected Aspect loadout
+  for (const defId of loadoutDef.starterDeckIds) {
     run.deck.push({
       uid: nextCardUid(run),
       defId,
@@ -175,8 +177,8 @@ export function createRun(options: CreateRunOptions = {}): RunState {
     });
   }
 
-  // Add Aspect starter relic
-  addRelicToRun(run, createRelicInstance(nextRelicUid(run), aspectDef.starterRelicId, outerRng));
+  // Add Aspect loadout starter relic
+  addRelicToRun(run, createRelicInstance(nextRelicUid(run), loadoutDef.starterRelicId, outerRng));
 
   run.rngState = outerRng.getState();
   return run;
@@ -184,7 +186,8 @@ export function createRun(options: CreateRunOptions = {}): RunState {
 
 function buildRewardOffer(run: RunState, sourceType: MapNodeType, rng: SeededRng): RewardOffer {
   const affixTotals = computeRelicAffixTotals(run.relics);
-  const goldMult = 1 + affixTotals.goldBonus + run.metaGoldBonusPct / 100;
+  const ascMods = getAscensionModifiers(run.ascension);
+  const goldMult = (1 + affixTotals.goldBonus + run.metaGoldBonusPct / 100) * ascMods.goldMult;
 
   const baseGold =
     sourceType === "boss"
@@ -247,6 +250,7 @@ export function selectMapNode(run: RunState, nodeId: string): boolean {
   run.reward = null;
 
   const rng = createRng(run.rngState);
+  const ascMods = getAscensionModifiers(run.ascension);
 
   switch (node.type) {
     case "combat":
@@ -272,8 +276,8 @@ export function selectMapNode(run: RunState, nodeId: string): boolean {
       break;
     }
     case "forge": {
-      run.forgeActionsLeft = 2;
-      run.hp = Math.min(run.maxHp, run.hp + Math.round(run.maxHp * 0.25));
+      run.forgeActionsLeft = ascMods.forgeActions;
+      run.hp = Math.min(run.maxHp, run.hp + Math.round(run.maxHp * ascMods.forgeHealPct));
       run.screen = "forge";
       node.completed = true;
       break;
@@ -358,11 +362,12 @@ export function stepRun(run: RunState, input: InputState, realDt: number): void 
     run.reward = reward;
     run.rngState = rng.getState();
 
-    // Small post-combat vitality restore for flow
+    // Post-combat vitality restore (reduced at Ascension 3+)
+    const ascMods = getAscensionModifiers(run.ascension);
     if (sourceType === "boss") {
-      run.hp = Math.min(run.maxHp, run.hp + Math.round(run.maxHp * 0.4));
+      run.hp = Math.min(run.maxHp, run.hp + Math.round(run.maxHp * ascMods.bossHealPct));
     } else {
-      run.hp = Math.min(run.maxHp, run.hp + 6);
+      run.hp = Math.min(run.maxHp, run.hp + ascMods.combatHeal);
     }
 
     run.screen = "reward";

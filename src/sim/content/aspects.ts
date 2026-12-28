@@ -1,4 +1,11 @@
-import type { AspectDef, AspectId, SanctumUpgradeDef, SanctumUpgradeId } from "../types";
+import type {
+  AspectDef,
+  AspectId,
+  AspectLoadoutDef,
+  AspectLoadoutId,
+  SanctumUpgradeDef,
+  SanctumUpgradeId,
+} from "../types";
 
 export const ASPECTS: Record<AspectId, AspectDef> = {
   chronomancer: {
@@ -49,6 +56,125 @@ export const ASPECTS: Record<AspectId, AspectDef> = {
 };
 
 export const ASPECT_ORDER: readonly AspectId[] = ["chronomancer", "pyroclast", "aegis"];
+
+export const ASPECT_LOADOUTS: Record<AspectId, Record<AspectLoadoutId, AspectLoadoutDef>> = {
+  chronomancer: {
+    standard: {
+      id: "standard",
+      aspect: "chronomancer",
+      name: "Timeweaver",
+      subtitle: "Piercing bolts & Flux flow · Chrono Quartz",
+      unlockCost: 0,
+      starterDeckIds: [
+        "shard_bolt",
+        "shard_bolt",
+        "shard_bolt",
+        "time_splinter",
+        "prism_lance",
+        "ricochet_prism",
+        "bastion_pulse",
+        "temporal_surge",
+      ],
+      starterRelicId: "chrono_quartz",
+    },
+    alternate: {
+      id: "alternate",
+      aspect: "chronomancer",
+      name: "Rift Sniper",
+      subtitle: "Stasis → Shatter combos · Reaction Lens",
+      unlockCost: 80,
+      starterDeckIds: [
+        "shard_bolt",
+        "shard_bolt",
+        "stasis_snare",
+        "shatter_lance",
+        "prism_lance",
+        "ricochet_prism",
+        "chrono_step",
+        "bastion_pulse",
+      ],
+      starterRelicId: "reaction_lens",
+    },
+  },
+  pyroclast: {
+    standard: {
+      id: "standard",
+      aspect: "pyroclast",
+      name: "Embercaster",
+      subtitle: "Scorch volleys & sustain · Cinder Core",
+      unlockCost: 0,
+      starterDeckIds: [
+        "cinder_shot",
+        "cinder_shot",
+        "cinder_shot",
+        "flame_sweep",
+        "ember_volley",
+        "pyre_mine",
+        "bastion_pulse",
+        "blood_furnace",
+      ],
+      starterRelicId: "cinder_core",
+    },
+    alternate: {
+      id: "alternate",
+      aspect: "pyroclast",
+      name: "Slag Trapper",
+      subtitle: "Pyre Mines & Meltdown traps · Blast Mirror",
+      unlockCost: 90,
+      starterDeckIds: [
+        "cinder_shot",
+        "cinder_shot",
+        "pyre_mine",
+        "pyre_mine",
+        "fracture_wave",
+        "cinder_catalyst",
+        "flame_sweep",
+        "bastion_pulse",
+      ],
+      starterRelicId: "blast_mirror",
+    },
+  },
+  aegis: {
+    standard: {
+      id: "standard",
+      aspect: "aegis",
+      name: "Bastion",
+      subtitle: "Heavy shield walls & slams · Bastion Anvil",
+      unlockCost: 0,
+      starterDeckIds: [
+        "shield_slam",
+        "shield_slam",
+        "aegis_dart",
+        "aegis_dart",
+        "bastion_pulse",
+        "bastion_pulse",
+        "ward_nova",
+        "shard_bolt",
+      ],
+      starterRelicId: "bastion_anvil",
+    },
+    alternate: {
+      id: "alternate",
+      aspect: "aegis",
+      name: "Kinetic Striker",
+      subtitle: "Dash-charge & multi-hit · Phase Greaves",
+      unlockCost: 90,
+      starterDeckIds: [
+        "aegis_dart",
+        "aegis_dart",
+        "bulwark_charge",
+        "shield_slam",
+        "aegis_reflector",
+        "kinetic_flurry",
+        "bastion_pulse",
+        "ward_nova",
+      ],
+      starterRelicId: "phase_greaves",
+    },
+  },
+};
+
+export const LOADOUT_ORDER: readonly AspectLoadoutId[] = ["standard", "alternate"];
 
 export const SANCTUM_UPGRADES: Record<SanctumUpgradeId, SanctumUpgradeDef> = {
   vitality: {
@@ -130,6 +256,18 @@ export const SANCTUM_UPGRADE_ORDER: readonly SanctumUpgradeId[] = [
 
 export function getAspectDef(id: AspectId): AspectDef {
   return ASPECTS[id];
+}
+
+export function getAspectLoadoutDef(aspect: AspectId, loadout: AspectLoadoutId): AspectLoadoutDef {
+  return ASPECT_LOADOUTS[aspect][loadout];
+}
+
+export function getAspectLoadouts(aspect: AspectId): AspectLoadoutDef[] {
+  return [ASPECT_LOADOUTS[aspect].standard, ASPECT_LOADOUTS[aspect].alternate];
+}
+
+export function getLoadoutKey(aspect: AspectId, loadout: AspectLoadoutId): string {
+  return `${aspect}:${loadout}`;
 }
 
 export function getUpgradeDef(id: SanctumUpgradeId): SanctumUpgradeDef {

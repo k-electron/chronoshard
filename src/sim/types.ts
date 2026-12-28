@@ -146,13 +146,27 @@ export type EnemyArchetypeId =
   | "stalker"
   | "weaver"
   | "leech"
+  | "bulwark"
+  | "splitter"
+  | "conduit"
+  | "shardling"
   | "boss_archon"
   | "boss_colossus"
   | "boss_singularity";
 
 export type EnemyAiState = "idle" | "move" | "telegraph" | "attack" | "recover" | "phase_shift";
 
-export type TelegraphType = "ring" | "cone" | "line" | "charge" | "orb_burst";
+export type TelegraphType =
+  | "ring"
+  | "cone"
+  | "line"
+  | "charge"
+  | "orb_burst"
+  | "laser_sweep"
+  | "lava_zone"
+  | "gravity_well"
+  | "chrono_warp"
+  | "summon";
 
 export interface EnemyDef {
   id: EnemyArchetypeId;
@@ -218,6 +232,21 @@ export interface EnemyEntity {
   statuses: StatusState;
   moveSeed: number;
   orbitDir: 1 | -1;
+  /** Directional frontal shield arc (radians, centered on facingAngle) for Bulwark */
+  frontShieldArc?: number;
+  /** Entity id of the Conduit that summoned this Shardling */
+  summonerId?: string;
+  /** Deterministic boss pattern cursor */
+  bossPatternIndex?: number;
+  /** Stuck detection & recovery timers */
+  stuckTimer?: number;
+  lastCheckX?: number;
+  lastCheckY?: number;
+  unstuckBoostTimer?: number;
+  /** Minimum dwell timer to prevent AI state flicker */
+  stateDwellTimer?: number;
+  /** Active laser sweep direction for Glass Archon / Singularity Prime */
+  laserSweepDir?: 1 | -1;
 }
 
 export interface Projectile {
@@ -245,7 +274,16 @@ export interface Projectile {
   breakdown?: DamageBreakdown;
 }
 
-export type HazardKind = "mine" | "fire_pool" | "mortar_zone" | "beam_trace" | "stasis_field";
+export type HazardKind =
+  | "mine"
+  | "fire_pool"
+  | "mortar_zone"
+  | "beam_trace"
+  | "stasis_field"
+  | "lava_pool"
+  | "gravity_well"
+  | "laser_beam"
+  | "chrono_warp";
 
 export interface Hazard {
   id: string;
@@ -267,7 +305,14 @@ export interface Hazard {
   statusDuration?: number;
   statusStacks?: number;
   breakdown?: DamageBreakdown;
+  sourceEnemyId?: string;
+  angle?: number;
+  angularVel?: number;
+  maxLength?: number;
+  pullStrength?: number;
 }
+
+export type PillarKind = "obsidian" | "crystal" | "heat_vent";
 
 export interface Pillar {
   id: string;
@@ -275,6 +320,11 @@ export interface Pillar {
   y: number;
   radius: number;
   height: number;
+  kind?: PillarKind;
+  destructible?: boolean;
+  hp?: number;
+  maxHp?: number;
+  hitFlash?: number;
 }
 
 export type PickupKind = "flux_shard" | "repair_mote" | "gold_coin";
@@ -406,6 +456,27 @@ export type VfxEvent =
       radius: number;
       color: string;
       element: ElementType;
+    }
+  | {
+      type: "pillarBreak";
+      x: number;
+      y: number;
+      kind: PillarKind;
+      pillarId: string;
+    }
+  | {
+      type: "shieldDeflect";
+      x: number;
+      y: number;
+      angle: number;
+      enemyId: string;
+    }
+  | {
+      type: "summon";
+      x: number;
+      y: number;
+      count: number;
+      summonerId: string;
     };
 
 export interface PlayerState {
@@ -495,6 +566,12 @@ export interface ArenaState {
   tutorialBeacon?: { x: number; y: number; radius: number; label: string } | null;
   /** True when inside the Chrono Crucible tutorial arena */
   isTutorial?: boolean;
+  /** Arena layout template identifier */
+  templateId?: string;
+  /** True when the player stands inside a Singularity Prime Chrono Warp field */
+  inChronoWarp?: boolean;
+  /** Real-time cast cadence cooldown (seconds) enforced inside stepArena */
+  castCooldown?: number;
 }
 
 export type MapNodeType = "combat" | "elite" | "forge" | "vault" | "event" | "boss";
@@ -594,6 +671,26 @@ export interface SanctumUpgradeDef {
   icon: string;
 }
 
+export type AspectLoadoutId = "standard" | "alternate";
+
+export interface AspectLoadoutDef {
+  id: AspectLoadoutId;
+  aspect: AspectId;
+  name: string;
+  subtitle: string;
+  unlockCost: number;
+  starterDeckIds: readonly string[];
+  starterRelicId: string;
+}
+
+export interface AscensionMutatorDef {
+  tier: number;
+  id: string;
+  name: string;
+  description: string;
+  shortTag: string;
+}
+
 export interface AspectDef {
   id: AspectId;
   name: string;
@@ -668,6 +765,8 @@ export interface SanctumSave {
   bestScore: number;
   bestAscension: number;
   unlockedAspects: AspectId[];
+  unlockedLoadouts: string[];
+  selectedLoadouts: Record<AspectId, AspectLoadoutId>;
   upgrades: Record<SanctumUpgradeId, number>;
   selectedAspect: AspectId;
   selectedAscension: number;
@@ -704,6 +803,7 @@ export interface RunState {
   dailyDate: string | null;
   dailyModifier: DailyModifier | null;
   aspect: AspectId;
+  loadout?: AspectLoadoutId;
   ascension: number;
   act: number;
   floor: number;

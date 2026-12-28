@@ -1,13 +1,18 @@
 import type { DailyChallengeInfo, LeaderboardEntry } from "../net/api.js";
 import {
   ASPECT_ORDER,
+  CYCLE_HAND_COST,
   SANCTUM_UPGRADE_ORDER,
+  getActiveAscensionMutators,
+  getAscensionMutator,
   getAspectDef,
+  getAspectLoadouts,
   getRelicDef,
   getSelectableNodeIds,
   getUpgradeCost,
   getUpgradeDef,
   getUpgradeLevel,
+  isLoadoutUnlocked,
 } from "../sim/index.js";
 import type { CardInstance, GameSettings, MapNode, RunState, SanctumSave } from "../sim/types.js";
 import {
@@ -526,24 +531,69 @@ export function renderSanctumOverlayHtml(save: SanctumSave, exportedCode: string
     const unlocked = save.unlockedAspects.includes(id);
     const selected = save.selectedAspect === id;
     const canAfford = save.chronodust >= def.unlockCost;
+    const loadoutsHtml = unlocked
+      ? `<div class="loadout-row" role="group" aria-label="${escapeHtml(def.name)} loadouts">
+          ${getAspectLoadouts(id)
+            .map((lo) => {
+              const loUnlocked = isLoadoutUnlocked(save, id, lo.id);
+              const loActive = (save.selectedLoadouts[id] ?? "standard") === lo.id;
+              const loAffordable = save.chronodust >= lo.unlockCost;
+              const loControl = loActive
+                ? `<span class="loadout-active-badge">Active</span>`
+                : loUnlocked
+                  ? `<button type="button" class="btn btn-ghost btn-sm loadout-btn" data-action="select-loadout" data-aspect="${id}" data-loadout="${lo.id}">Equip</button>`
+                  : `<button type="button" class="btn btn-amber btn-sm loadout-btn" data-action="unlock-loadout" data-aspect="${id}" data-loadout="${lo.id}" ${!loAffordable ? "disabled" : ""}>Unlock ${lo.unlockCost} ✦</button>`;
+              return `
+                <div class="loadout-chip ${loActive ? "active" : ""} ${!loUnlocked ? "locked" : ""}">
+                  <div class="loadout-info">
+                    <div class="loadout-head">
+                      <span class="loadout-tier">${lo.id === "standard" ? "Standard" : "Alternate"}</span>
+                      <strong>${escapeHtml(lo.name)}</strong>
+                    </div>
+                    <span class="loadout-sub">${escapeHtml(lo.subtitle)}</span>
+                  </div>
+                  ${loControl}
+                </div>
+              `;
+            })
+            .join("")}
+        </div>`
+      : "";
     return `
       <div class="aspect-card ${selected ? "selected" : ""}">
-        <div style="min-width:0">
-          <h4 style="color:${escapeHtml(def.accentColor)}">${escapeHtml(def.name)}</h4>
-          <p>${escapeHtml(def.description)}</p>
+        <div class="aspect-card-head">
+          <div style="min-width:0">
+            <h4 style="color:${escapeHtml(def.accentColor)}">${escapeHtml(def.name)}</h4>
+            <p>${escapeHtml(def.description)}</p>
+          </div>
+          <button
+            type="button"
+            class="btn btn-sm ${selected ? "btn-primary" : unlocked ? "btn-ghost" : "btn-amber"}"
+            data-action="${unlocked ? "select-aspect" : "unlock-aspect"}"
+            data-aspect="${id}"
+            ${!unlocked && !canAfford ? "disabled" : ""}
+          >
+            ${selected ? "Selected" : unlocked ? "Equip" : `Unlock ${def.unlockCost}`}
+          </button>
         </div>
-        <button
-          type="button"
-          class="btn btn-sm ${selected ? "btn-primary" : unlocked ? "btn-ghost" : "btn-amber"}"
-          data-action="${unlocked ? "select-aspect" : "unlock-aspect"}"
-          data-aspect="${id}"
-          ${!unlocked && !canAfford ? "disabled" : ""}
-        >
-          ${selected ? "Selected" : unlocked ? "Equip" : `Unlock ${def.unlockCost}`}
-        </button>
+        ${loadoutsHtml}
       </div>
     `;
   }).join("");
+
+  const activeMutators = getActiveAscensionMutators(save.selectedAscension);
+  const a1Preview = getAscensionMutator(1);
+  const ascMutatorsHtml =
+    activeMutators.length > 0
+      ? activeMutators
+          .map(
+            (m) =>
+              `<span class="asc-mutator-pill" title="${escapeHtml(m.description)}"><strong>A${m.tier}</strong> ${escapeHtml(m.name)} <span class="asc-mut-tag">${escapeHtml(m.shortTag)}</span></span>`,
+          )
+          .join("")
+      : a1Preview
+        ? `<span class="asc-mutator-pill preview" title="${escapeHtml(a1Preview.description)}"><strong>A1 Preview</strong> ${escapeHtml(a1Preview.name)} · ${escapeHtml(a1Preview.description)}</span>`
+        : "";
 
   const upgradesHtml = SANCTUM_UPGRADE_ORDER.map((id) => {
     const def = getUpgradeDef(id);
@@ -593,23 +643,26 @@ export function renderSanctumOverlayHtml(save: SanctumSave, exportedCode: string
           </div>
         </div>
 
-        <div class="screen-body">
+        <div class="screen-body sanctum-body">
           <div class="sanctum-grid">
             <div class="sanctum-col">
-              <p class="section-label">Choose Aspect</p>
+              <p class="section-label">Choose Aspect &amp; Loadout</p>
               <div class="aspect-list">${aspectsHtml}</div>
-              <div class="ascension-row">
-                <div>
-                  <div style="font-size:12px;font-weight:700">Ascension Tier</div>
-                  <div style="font-size:10.5px;color:var(--text-muted)">
-                    ${maxAsc === 0 ? "Win 1 run to unlock Ascension 1." : `Unlocked up to A${maxAsc}.`}
+              <div class="ascension-block">
+                <div class="ascension-row">
+                  <div>
+                    <div style="font-size:12px;font-weight:700">Ascension Tier</div>
+                    <div style="font-size:10.5px;color:var(--text-muted)">
+                      ${maxAsc === 0 ? "Win 1 run to unlock Ascension 1." : `Unlocked up to A${maxAsc}.`}
+                    </div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px">
+                    <button type="button" class="btn btn-ghost btn-sm" data-action="asc-change" data-delta="-1" ${save.selectedAscension <= 0 ? "disabled" : ""}>−</button>
+                    <strong class="tabular" style="min-width:28px;text-align:center">A${save.selectedAscension}</strong>
+                    <button type="button" class="btn btn-ghost btn-sm" data-action="asc-change" data-delta="1" ${save.selectedAscension >= maxAsc ? "disabled" : ""}>+</button>
                   </div>
                 </div>
-                <div style="display:flex;align-items:center;gap:6px">
-                  <button type="button" class="btn btn-ghost btn-sm" data-action="asc-change" data-delta="-1" ${save.selectedAscension <= 0 ? "disabled" : ""}>−</button>
-                  <strong class="tabular" style="min-width:28px;text-align:center">A${save.selectedAscension}</strong>
-                  <button type="button" class="btn btn-ghost btn-sm" data-action="asc-change" data-delta="1" ${save.selectedAscension >= maxAsc ? "disabled" : ""}>+</button>
-                </div>
+                ${ascMutatorsHtml ? `<div class="asc-mutator-list" aria-label="Active Ascension mutators">${ascMutatorsHtml}</div>` : ""}
               </div>
               <div class="save-panel">
                 <p class="section-label">Profile &amp; Save Sync</p>
@@ -644,7 +697,7 @@ export function renderSanctumOverlayHtml(save: SanctumSave, exportedCode: string
   `;
 }
 
-export function renderPauseModalHtml(muted: boolean): string {
+export function renderPauseModalHtml(muted: boolean, cycleCost = CYCLE_HAND_COST): string {
   return `
     <div id="overlay-pause" class="overlay-screen overlay-modal" role="dialog" aria-modal="true" aria-labelledby="pause-title">
       <div class="screen-shell narrow">
@@ -659,7 +712,7 @@ export function renderPauseModalHtml(muted: boolean): string {
             <div class="ctrl-row"><span class="kbd">WASD</span><span>Move / Flow Time</span></div>
             <div class="ctrl-row"><span class="kbd">SPACE</span><span>Phase Dash</span></div>
             <div class="ctrl-row"><span class="kbd">1–4</span><span>Cast Card Slot</span></div>
-            <div class="ctrl-row"><span class="kbd">R</span><span>Cycle Hand (15 FLX)</span></div>
+            <div class="ctrl-row"><span class="kbd">R</span><span>Cycle Hand (${cycleCost} FLX)</span></div>
             <div class="ctrl-row"><span class="kbd">C</span><span>Prism Codex</span></div>
             <div class="ctrl-row"><span class="kbd">TAB</span><span>Inspect Deck</span></div>
             <div class="ctrl-row"><span class="kbd">M</span><span>Mute Toggle</span></div>
