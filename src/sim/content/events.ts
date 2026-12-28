@@ -210,6 +210,106 @@ export const EVENTS: readonly EventDef[] = [
       },
     ],
   },
+  {
+    id: "prism_peddler",
+    title: "The Prism Peddler",
+    flavor:
+      "A hooded clock-merchant unfurls a velvet rack of humming shards that bend your reflection.",
+    accentColor: "#fbbf24",
+    choices: [
+      {
+        id: "buy_relic",
+        label: "Acquire Rare Relic",
+        description: "Trade 55 Gold for a guaranteed Rare Prism Relic.",
+        costLabel: "−55 Gold",
+        requiresGold: 55,
+        effect: { goldDelta: -55, addRelicRarity: "rare" },
+      },
+      {
+        id: "buy_card",
+        label: "Purchase Mythic Schematic",
+        description: "Trade 45 Gold for a random Mythic card.",
+        costLabel: "−45 Gold",
+        requiresGold: 45,
+        effect: { goldDelta: -45, addCardRarity: "mythic" },
+      },
+      {
+        id: "decline",
+        label: "Walk Past",
+        description: "Pocket 15 stray Gold coins dropped beside the cart.",
+        effect: { goldDelta: 15 },
+      },
+    ],
+  },
+  {
+    id: "shattered_chronometer",
+    title: "Shattered Chronometer",
+    flavor:
+      "A colossal brass pendulum hangs frozen mid-swing. Dust drifts upward toward its cracked face.",
+    accentColor: "#38bdf8",
+    choices: [
+      {
+        id: "wind_spring",
+        label: "Wind the Mainspring",
+        description: "Upgrade a random card and gain +12 Max Flux.",
+        effect: { upgradeRandomCard: true, maxFluxDelta: 12 },
+      },
+      {
+        id: "salvage_gears",
+        label: "Salvage Brass Gears",
+        description: "Gain +45 Gold at the cost of 10 HP.",
+        costLabel: "−10 HP",
+        requiresMinHp: 15,
+        effect: { goldDelta: 45, hpDelta: -10 },
+      },
+    ],
+  },
+  {
+    id: "crucible_of_cinders",
+    title: "Crucible of Cinders",
+    flavor:
+      "White-hot embers swirl inside a carved basalt chalice, whispering promises of volatile power.",
+    accentColor: "#f97316",
+    choices: [
+      {
+        id: "temper_deck",
+        label: "Temper in Flame",
+        description: "Purge 1 random card and upgrade 1 random card (costs 12 HP).",
+        costLabel: "−12 HP",
+        requiresMinHp: 18,
+        effect: { purgeRandomCard: true, upgradeRandomCard: true, hpDelta: -12 },
+      },
+      {
+        id: "warm_hands",
+        label: "Rest by the Basin",
+        description: "Restore 30% Max HP.",
+        effect: { healPercent: 0.3 },
+      },
+    ],
+  },
+  {
+    id: "aegis_monolith",
+    title: "The Aegis Monolith",
+    flavor:
+      "Six emerald hexagons hover around an obsidian pillar, waiting to bind with a Warden's pulse.",
+    accentColor: "#10b981",
+    choices: [
+      {
+        id: "bind_monolith",
+        label: "Bind the Barrier",
+        description: "Gain +18 Max HP and heal 20 HP.",
+        effect: { maxHpDelta: 18, hpDelta: 20 },
+      },
+      {
+        id: "claim_shard",
+        label: "Shatter for Fortune",
+        description: "55% chance to win a Mythic Relic; else lose 16 HP.",
+        costLabel: "55% Gamble",
+        requiresMinHp: 20,
+        effect: { gambleWinChance: 0.55, gambleWinRelic: "mythic", gambleLoseHp: 16 },
+      },
+    ],
+  },
 ];
 
 export function pickRandomEvent(rng: SeededRng, excludeIds: readonly string[] = []): EventDef {

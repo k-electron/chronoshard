@@ -42,13 +42,16 @@ function makePlayer(): PlayerState {
     speed: 280,
     grazedCount: 0,
     damageDealt: 0,
+    cycleCooldown: 0,
+    reprisalCooldown: 0,
+    dashCount: 0,
   };
 }
 
 describe("Content Library & Prism Relic Cascade Engine", () => {
   it("contains the full required content counts", () => {
-    expect(ALL_CARD_IDS.length).toBeGreaterThanOrEqual(26);
-    expect(ALL_RELIC_IDS.length).toBeGreaterThanOrEqual(22);
+    expect(ALL_CARD_IDS.length).toBeGreaterThanOrEqual(36);
+    expect(ALL_RELIC_IDS.length).toBeGreaterThanOrEqual(30);
     const allEnemies = Object.values(ENEMIES);
     expect(allEnemies.filter((e) => !e.isBoss).length).toBeGreaterThanOrEqual(8);
     expect(allEnemies.filter((e) => e.isBoss).length).toBe(3);

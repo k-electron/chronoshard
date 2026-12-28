@@ -9,7 +9,7 @@ import {
   getUpgradeDef,
   getUpgradeLevel,
 } from "../sim/index.js";
-import type { MapNode, RunState, SanctumSave } from "../sim/types.js";
+import type { CardInstance, GameSettings, MapNode, RunState, SanctumSave } from "../sim/types.js";
 import {
   NODE_META,
   RARITY_COLOR,
@@ -20,6 +20,7 @@ import {
 } from "./shared.js";
 
 export type ForgeTab = "upgrade" | "purge" | "reroll";
+export type DeckViewKind = "deck" | "draw" | "discard" | "exhaust";
 
 export function renderTitleScreenHtml(
   save: SanctumSave,
@@ -90,12 +91,35 @@ export function renderTitleScreenHtml(
           </button>
         </div>
 
+        <div class="title-actions-tutorial">
+          <button id="btn-play-tutorial" type="button" class="btn btn-tutorial" data-action="play-tutorial">
+            <span>Guided Tutorial</span>
+            <span class="tutorial-pill ${save.tutorialCompleted ? "done" : ""}">
+              ${save.tutorialCompleted ? "✓ MASTERED" : "START HERE · +50 ✦"}
+            </span>
+          </button>
+        </div>
+
+        ${
+          !save.tutorialCompleted && save.totalRuns === 0
+            ? `<div class="title-first-visit">
+                 New to CHRONOSHARD? Play the 7-stage <strong>Chrono Crucible</strong> to master Time Dilation, Reactions &amp; Relic Cascades!
+               </div>`
+            : ""
+        }
+
         <div class="title-actions-secondary">
+          <button id="btn-open-codex" type="button" class="btn btn-ghost" data-action="open-codex">
+            Codex
+          </button>
           <button id="btn-open-sanctum" type="button" class="btn btn-ghost" data-action="open-sanctum">
             Sanctum
           </button>
           <button id="btn-open-leaderboard" type="button" class="btn btn-ghost" data-action="open-leaderboard">
             Leaderboard
+          </button>
+          <button id="btn-open-settings" type="button" class="btn btn-ghost" data-action="open-settings">
+            Settings
           </button>
           <button
             id="btn-toggle-controls"
@@ -205,7 +229,7 @@ export function renderMapOverlayHtml(run: RunState): string {
           <div class="screen-stats">
             <div class="stat-chip hp"><span>HP</span><strong class="tabular">${Math.ceil(run.hp)}/${run.maxHp}</strong></div>
             <div class="stat-chip gold"><span>GOLD</span><strong class="tabular">${run.gold}</strong></div>
-            <div class="stat-chip"><span>DECK</span><strong class="tabular">${run.deck.length}</strong></div>
+            <button type="button" class="stat-chip stat-chip-btn" data-action="open-deck" title="Inspect your Deck (Tab)"><span>DECK</span><strong class="tabular">${run.deck.length}</strong></button>
             <div class="stat-chip"><span>SCORE</span><strong class="tabular">${run.score.toLocaleString()}</strong></div>
           </div>
         </div>
@@ -225,7 +249,10 @@ export function renderMapOverlayHtml(run: RunState): string {
           <span class="text-muted" style="font-size:11.5px;color:var(--text-secondary)">
             Choose a pulsing cyan node to advance. Reorder relics left→right so +Mult triggers before ×Mult.
           </span>
-          <button type="button" class="btn btn-ghost btn-sm" data-action="pause-open">Menu</button>
+          <div style="display:flex;gap:8px">
+            <button type="button" class="btn btn-ghost btn-sm" data-action="open-codex">Codex</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="pause-open">Menu</button>
+          </div>
         </div>
       </div>
     </div>
@@ -632,13 +659,22 @@ export function renderPauseModalHtml(muted: boolean): string {
             <div class="ctrl-row"><span class="kbd">WASD</span><span>Move / Flow Time</span></div>
             <div class="ctrl-row"><span class="kbd">SPACE</span><span>Phase Dash</span></div>
             <div class="ctrl-row"><span class="kbd">1–4</span><span>Cast Card Slot</span></div>
-            <div class="ctrl-row"><span class="kbd">CLICK</span><span>Quick-cast Card</span></div>
+            <div class="ctrl-row"><span class="kbd">R</span><span>Cycle Hand (15 FLX)</span></div>
+            <div class="ctrl-row"><span class="kbd">C</span><span>Prism Codex</span></div>
+            <div class="ctrl-row"><span class="kbd">TAB</span><span>Inspect Deck</span></div>
             <div class="ctrl-row"><span class="kbd">M</span><span>Mute Toggle</span></div>
             <div class="ctrl-row"><span class="kbd">ESC/P</span><span>Resume</span></div>
           </div>
           <div class="pause-actions">
             <button id="btn-pause-resume" type="button" class="btn btn-primary" data-action="pause-resume">Resume</button>
-            <button type="button" class="btn btn-ghost" data-action="toggle-mute">Audio: ${muted ? "Muted" : "Active"}</button>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+              <button type="button" class="btn btn-ghost btn-sm" data-action="open-codex">Prism Codex</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="open-settings">Settings</button>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+              <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-mute">Audio: ${muted ? "Muted" : "Active"}</button>
+              <button type="button" class="btn btn-amber btn-sm" data-action="play-tutorial">Tutorial</button>
+            </div>
             <button type="button" class="btn btn-danger" data-action="abandon-run">Abandon Run to Title</button>
           </div>
         </div>
@@ -788,6 +824,137 @@ export function renderLeaderboardModalHtml(
         <div class="screen-footer">
           <button type="button" class="btn btn-ghost btn-sm" data-action="lb-refresh">Refresh</button>
           <button type="button" class="btn btn-primary btn-sm" data-action="close-leaderboard">Close</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderSettingsModalHtml(settings: GameSettings): string {
+  const pct = (v: number) => `${Math.round(v * 100)}%`;
+  return `
+    <div id="overlay-settings" class="overlay-screen overlay-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="screen-shell narrow">
+        <div class="screen-header">
+          <div class="screen-title-group">
+            <span class="screen-eyebrow">Audio &amp; Accessibility</span>
+            <h2 id="settings-title" class="screen-title">Settings</h2>
+          </div>
+        </div>
+
+        <div class="screen-body">
+          <div class="settings-list">
+            <label class="setting-row">
+              <div class="setting-label-line"><span>Master Volume</span><strong class="tabular">${pct(settings.masterVolume)}</strong></div>
+              <input type="range" min="0" max="100" value="${Math.round(settings.masterVolume * 100)}" data-setting="masterVolume" />
+            </label>
+            <label class="setting-row">
+              <div class="setting-label-line"><span>Music Volume</span><strong class="tabular">${pct(settings.musicVolume)}</strong></div>
+              <input type="range" min="0" max="100" value="${Math.round(settings.musicVolume * 100)}" data-setting="musicVolume" />
+            </label>
+            <label class="setting-row">
+              <div class="setting-label-line"><span>SFX Volume</span><strong class="tabular">${pct(settings.sfxVolume)}</strong></div>
+              <input type="range" min="0" max="100" value="${Math.round(settings.sfxVolume * 100)}" data-setting="sfxVolume" />
+            </label>
+            <label class="setting-row">
+              <div class="setting-label-line"><span>Screen Shake</span><strong class="tabular">${pct(settings.screenShake)}</strong></div>
+              <input type="range" min="0" max="100" value="${Math.round(settings.screenShake * 100)}" data-setting="screenShake" />
+            </label>
+            <label class="setting-toggle">
+              <input type="checkbox" data-setting="reduceFlashes" ${settings.reduceFlashes ? "checked" : ""} />
+              <span>Reduce Flashing Effects (photosensitivity safe)</span>
+            </label>
+            <label class="setting-toggle">
+              <input type="checkbox" data-setting="highContrastTelegraphs" ${settings.highContrastTelegraphs ? "checked" : ""} />
+              <span>High-Contrast Enemy Telegraphs</span>
+            </label>
+            <label class="setting-toggle">
+              <input type="checkbox" data-setting="showInRunHints" ${settings.showInRunHints ? "checked" : ""} />
+              <span>Show In-Run Mechanic Hints &amp; Tips</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="screen-footer">
+          <button type="button" class="btn btn-amber btn-sm" data-action="play-tutorial">Play Tutorial</button>
+          <button type="button" class="btn btn-primary btn-sm" data-action="close-settings">Done</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderDeckModalHtml(kind: DeckViewKind, cards: readonly CardInstance[]): string {
+  const titles: Record<DeckViewKind, string> = {
+    deck: "Full Deck",
+    draw: "Draw Pile",
+    discard: "Discard Pile",
+    exhaust: "Exhaust Pile",
+  };
+  const bodyHtml =
+    cards.length > 0
+      ? `<div class="deck-view-grid">${cards.map((c) => renderOfferCardHtml(c, "deck-noop", false)).join("")}</div>`
+      : `<div class="lb-empty">No cards in this pile right now.</div>`;
+
+  return `
+    <div id="overlay-deck" class="overlay-screen overlay-modal" role="dialog" aria-modal="true" aria-labelledby="deck-title">
+      <div class="screen-shell compact">
+        <div class="screen-header">
+          <div class="screen-title-group">
+            <span class="screen-eyebrow">Card Inspector · Press Tab to Close</span>
+            <h2 id="deck-title" class="screen-title">${titles[kind]} (${cards.length})</h2>
+          </div>
+        </div>
+
+        <div class="screen-body codex-body">
+          ${bodyHtml}
+        </div>
+
+        <div class="screen-footer">
+          <span style="font-size:11px;color:var(--text-muted)">Click any card in combat or press 1–4 to cast. R cycles your hand.</span>
+          <button type="button" class="btn btn-primary btn-sm" data-action="close-deck">Close</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderTutorialCompleteModalHtml(
+  bonusGranted: boolean,
+  reactionsTriggered: number,
+  maxHit: number,
+): string {
+  return `
+    <div id="overlay-tutorial-complete" class="overlay-screen overlay-modal" role="dialog" aria-modal="true" aria-labelledby="tut-done-title">
+      <div class="screen-shell compact">
+        <div class="screen-header">
+          <div class="screen-title-group">
+            <span class="screen-eyebrow">Chrono Crucible Complete</span>
+            <h2 id="tut-done-title" class="screen-title summary-banner-won">ALL MECHANICS MASTERED!</h2>
+          </div>
+          <div class="stat-chip dust"><span>${bonusGranted ? "+50 DUST" : "✓ MASTERED"}</span></div>
+        </div>
+
+        <div class="screen-body">
+          <p class="event-flavor" style="border-left-color:var(--cyan-bright)">
+            You have mastered Kinetic Time Dilation, Flux Cycling, Phase Dash Grazing, Aegis Reprisal, Elemental Reactions, and Left-to-Right Prism Relic Cascades.
+            ${bonusGranted ? " <strong>+50 Chronodust</strong> has been added to your Sanctum!" : " You can revisit the Crucible or press <strong>C</strong> for the Prism Codex anytime."}
+          </p>
+          <div class="summary-stats" style="grid-template-columns:repeat(3,1fr)">
+            <div class="summary-stat"><span>Stages Cleared</span><strong>7 / 7</strong></div>
+            <div class="summary-stat"><span>Reactions Triggered</span><strong>${reactionsTriggered}</strong></div>
+            <div class="summary-stat"><span>Peak Hit</span><strong>${maxHit}</strong></div>
+          </div>
+        </div>
+
+        <div class="screen-footer">
+          <div style="display:flex;gap:8px">
+            <button type="button" class="btn btn-ghost btn-sm" data-action="open-codex">Prism Codex</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="back-title">Title</button>
+          </div>
+          <button id="btn-tut-start-run" type="button" class="btn btn-primary" data-action="play-standard">
+            Start Standard Run
+          </button>
         </div>
       </div>
     </div>

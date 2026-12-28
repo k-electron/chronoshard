@@ -70,7 +70,8 @@ export type RelicTrigger =
   | "onGraze"
   | "onDash"
   | "onKill"
-  | "onCast";
+  | "onCast"
+  | "onReaction";
 
 export type RelicAffixStat =
   | "maxHp"
@@ -213,6 +214,7 @@ export interface EnemyEntity {
   facingAngle: number;
   hitFlash: number;
   scorchTickTimer: number;
+  reactionCooldown: number;
   statuses: StatusState;
   moveSeed: number;
   orbitDir: 1 | -1;
@@ -288,6 +290,8 @@ export interface Pickup {
   life: number;
 }
 
+export type ReactionKind = "shatter" | "meltdown" | "thermal_shock" | "bastion_pulse";
+
 export type VfxEvent =
   | {
       type: "hit";
@@ -337,6 +341,21 @@ export type VfxEvent =
       x: number;
       y: number;
       breakdown: DamageBreakdown;
+    }
+  | {
+      type: "reaction";
+      reaction: ReactionKind;
+      x: number;
+      y: number;
+      damage: number;
+      label: string;
+      color: string;
+    }
+  | {
+      type: "tutorialStep";
+      stageIndex: number;
+      title: string;
+      completed: boolean;
     }
   | {
       type: "telegraphFire";
@@ -413,6 +432,9 @@ export interface PlayerState {
   speed: number;
   grazedCount: number;
   damageDealt: number;
+  cycleCooldown: number;
+  reprisalCooldown: number;
+  dashCount: number;
 }
 
 export interface ArenaState {
@@ -465,8 +487,14 @@ export interface ArenaState {
   waveDelayTimer: number;
   /** Cards cast this arena (for relic counters / score) */
   cardsCastCount: number;
+  /** Elemental reactions triggered in this arena */
+  reactionsTriggered: number;
   /** Previous active/slow state for emitting timeSnap events */
   wasTimeActive: boolean;
+  /** Optional beacon used by guided tutorial stages */
+  tutorialBeacon?: { x: number; y: number; radius: number; label: string } | null;
+  /** True when inside the Chrono Crucible tutorial arena */
+  isTutorial?: boolean;
 }
 
 export type MapNodeType = "combat" | "elite" | "forge" | "vault" | "event" | "boss";
@@ -590,6 +618,46 @@ export interface DailyModifier {
   modifierDesc: string;
 }
 
+export interface GameSettings {
+  masterVolume: number;
+  musicVolume: number;
+  sfxVolume: number;
+  screenShake: number;
+  reduceFlashes: boolean;
+  highContrastTelegraphs: boolean;
+  showInRunHints: boolean;
+}
+
+export type TutorialStageId =
+  | "time_dilation"
+  | "flux_casting"
+  | "dash_graze"
+  | "aegis_telegraphs"
+  | "reactions"
+  | "relic_cascade"
+  | "graduation";
+
+export interface TutorialObjective {
+  id: string;
+  label: string;
+  done: boolean;
+}
+
+export interface TutorialState {
+  stageIndex: number;
+  stageId: TutorialStageId;
+  totalStages: number;
+  title: string;
+  subtitle: string;
+  mechanicTip: string;
+  objectives: TutorialObjective[];
+  completed: boolean;
+  rewardGranted: boolean;
+  reorderedInStage6: boolean;
+  castAfterReorderInStage6: boolean;
+  stageElapsed: number;
+}
+
 export interface SanctumSave {
   version: 1;
   profileId: string;
@@ -603,6 +671,9 @@ export interface SanctumSave {
   upgrades: Record<SanctumUpgradeId, number>;
   selectedAspect: AspectId;
   selectedAscension: number;
+  tutorialCompleted: boolean;
+  dismissedHints: string[];
+  settings: GameSettings;
 }
 
 export interface RunSummary {
@@ -629,7 +700,7 @@ export interface RunSummary {
 
 export interface RunState {
   seed: number;
-  mode: "standard" | "daily";
+  mode: "standard" | "daily" | "tutorial";
   dailyDate: string | null;
   dailyModifier: DailyModifier | null;
   aspect: AspectId;
@@ -664,6 +735,7 @@ export interface RunState {
   bossesSlain: number;
   maxCombo: number;
   maxHit: number;
+  reactionsTriggered: number;
   pendingEvents: string[];
   lastEventResult: string | null;
   causeOfEnd: string;
@@ -676,6 +748,7 @@ export interface RunState {
   metaGoldBonusPct: number;
   metaDustBonusPct: number;
   summary: RunSummary | null;
+  tutorial?: TutorialState | null;
 }
 
 export interface InputState {
@@ -686,6 +759,7 @@ export interface InputState {
   dashPressed: boolean;
   castSlot: number | null;
   firePressed: boolean;
+  cyclePressed?: boolean;
 }
 
 export const ARENA_WIDTH = 1100;

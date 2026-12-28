@@ -5,7 +5,7 @@ import {
   getUpgradeDef,
 } from "./content/aspects";
 import { hashSeed } from "./rng";
-import type { AspectId, RunSummary, SanctumSave, SanctumUpgradeId } from "./types";
+import type { AspectId, GameSettings, RunSummary, SanctumSave, SanctumUpgradeId } from "./types";
 
 export const SAVE_VERSION = 1;
 export const SAVE_STORAGE_KEY = "chronoshard_sanctum_v1";
@@ -24,6 +24,21 @@ const DEFAULT_UPGRADES: Record<SanctumUpgradeId, number> = {
   chronodust_gain: 0,
 };
 
+export const DEFAULT_SETTINGS: GameSettings = {
+  masterVolume: 0.72,
+  musicVolume: 0.55,
+  sfxVolume: 0.85,
+  screenShake: 1,
+  reduceFlashes: false,
+  highContrastTelegraphs: false,
+  showInRunHints: true,
+};
+
+function clampUnit(v: unknown, fallback: number): number {
+  if (typeof v !== "number" || !Number.isFinite(v)) return fallback;
+  return Math.max(0, Math.min(1, v));
+}
+
 export function createDefaultSave(profileId = "local_default", callsign = "Warden"): SanctumSave {
   return {
     version: SAVE_VERSION,
@@ -38,6 +53,9 @@ export function createDefaultSave(profileId = "local_default", callsign = "Warde
     upgrades: { ...DEFAULT_UPGRADES },
     selectedAspect: "chronomancer",
     selectedAscension: 0,
+    tutorialCompleted: false,
+    dismissedHints: [],
+    settings: { ...DEFAULT_SETTINGS },
   };
 }
 
@@ -114,6 +132,30 @@ export function migrateSave(raw: unknown): SanctumSave {
   );
   if (base.victories === 0 && base.selectedAscension > 0) {
     base.selectedAscension = 0;
+  }
+
+  base.tutorialCompleted = raw.tutorialCompleted === true;
+  if (Array.isArray(raw.dismissedHints)) {
+    base.dismissedHints = raw.dismissedHints
+      .filter((h): h is string => typeof h === "string" && h.length > 0 && h.length <= 48)
+      .slice(0, 32);
+  }
+  if (isRecord(raw.settings)) {
+    const s = raw.settings;
+    base.settings = {
+      masterVolume: clampUnit(s.masterVolume, DEFAULT_SETTINGS.masterVolume),
+      musicVolume: clampUnit(s.musicVolume, DEFAULT_SETTINGS.musicVolume),
+      sfxVolume: clampUnit(s.sfxVolume, DEFAULT_SETTINGS.sfxVolume),
+      screenShake: clampUnit(s.screenShake, DEFAULT_SETTINGS.screenShake),
+      reduceFlashes:
+        typeof s.reduceFlashes === "boolean" ? s.reduceFlashes : DEFAULT_SETTINGS.reduceFlashes,
+      highContrastTelegraphs:
+        typeof s.highContrastTelegraphs === "boolean"
+          ? s.highContrastTelegraphs
+          : DEFAULT_SETTINGS.highContrastTelegraphs,
+      showInRunHints:
+        typeof s.showInRunHints === "boolean" ? s.showInRunHints : DEFAULT_SETTINGS.showInRunHints,
+    };
   }
 
   return base;
@@ -339,4 +381,50 @@ export function recordRunResult(save: SanctumSave, summary: RunSummary): void {
       save.bestAscension = 0;
     }
   }
+}
+
+export const TUTORIAL_COMPLETION_DUST = 50;
+
+/**
+ * Mark the guided tutorial complete. Grants +50 Chronodust only on the first completion.
+ */
+export function completeTutorial(save: SanctumSave): boolean {
+  if (save.tutorialCompleted) {
+    return false;
+  }
+  save.tutorialCompleted = true;
+  save.chronodust += TUTORIAL_COMPLETION_DUST;
+  return true;
+}
+
+/**
+ * Update persistent audio/accessibility/hint settings cleanly.
+ */
+export function updateSettings(save: SanctumSave, patch: Partial<GameSettings>): void {
+  save.settings = {
+    masterVolume:
+      patch.masterVolume !== undefined
+        ? clampUnit(patch.masterVolume, save.settings.masterVolume)
+        : save.settings.masterVolume,
+    musicVolume:
+      patch.musicVolume !== undefined
+        ? clampUnit(patch.musicVolume, save.settings.musicVolume)
+        : save.settings.musicVolume,
+    sfxVolume:
+      patch.sfxVolume !== undefined
+        ? clampUnit(patch.sfxVolume, save.settings.sfxVolume)
+        : save.settings.sfxVolume,
+    screenShake:
+      patch.screenShake !== undefined
+        ? clampUnit(patch.screenShake, save.settings.screenShake)
+        : save.settings.screenShake,
+    reduceFlashes:
+      patch.reduceFlashes !== undefined ? patch.reduceFlashes : save.settings.reduceFlashes,
+    highContrastTelegraphs:
+      patch.highContrastTelegraphs !== undefined
+        ? patch.highContrastTelegraphs
+        : save.settings.highContrastTelegraphs,
+    showInRunHints:
+      patch.showInRunHints !== undefined ? patch.showInRunHints : save.settings.showInRunHints,
+  };
 }

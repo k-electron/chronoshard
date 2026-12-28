@@ -9,13 +9,16 @@ import {
   pushCloudSave,
   submitRun,
 } from "./net/api.js";
-import { PixiRenderer } from "./render/index.js";
+import { PixiRenderer, type PreviewCardSpec } from "./render/index.js";
 import {
+  advanceTutorialStage,
   chooseCardReward,
   chooseEventOption,
   claimRelicReward,
   claimVaultRelic,
+  completeTutorial,
   createRun,
+  createTutorialRun,
   exportSaveCode,
   forgePurgeCard,
   forgeRerollRelic,
@@ -37,11 +40,20 @@ import {
   skipReward,
   stepRun,
   unlockAspect,
+  updateSettings,
   validateSave,
 } from "./sim/index.js";
-import type { AspectId, RunState, SanctumSave, SanctumUpgradeId, ScreenId } from "./sim/types.js";
+import type {
+  AspectId,
+  GameSettings,
+  RunState,
+  SanctumSave,
+  SanctumUpgradeId,
+  ScreenId,
+} from "./sim/types.js";
+import type { CodexElementFilter, CodexRelicFilter, CodexTab } from "./ui/codex.js";
 import { InputController } from "./ui/input.js";
-import type { ForgeTab } from "./ui/overlays.js";
+import type { DeckViewKind, ForgeTab } from "./ui/overlays.js";
 import { type SubmitScoreState, UiManager, type UiSnapshot } from "./ui/renderer.js";
 
 const FIXED_DT = 1 / 60;
@@ -50,7 +62,7 @@ const PROFILE_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
 
 interface DebugHandle {
   readonly screen: ScreenId;
-  readonly mode: "standard" | "daily" | null;
+  readonly mode: "standard" | "daily" | "tutorial" | null;
   readonly seed: string | null;
   readonly dailyDate: string | null;
   readonly backend: string;
@@ -64,6 +76,13 @@ interface DebugHandle {
   readonly maxFlux: number;
   readonly timeScale: number;
   readonly comboCount: number;
+  readonly reactionsTriggered: number;
+  readonly tutorialStage: number;
+  readonly tutorialStageId: string | null;
+  readonly tutorialCompleted: boolean;
+  readonly codexOpen: boolean;
+  readonly settingsOpen: boolean;
+  readonly deckOpen: boolean;
   readonly playerPos: { readonly x: number; readonly y: number } | null;
   readonly enemyCount: number;
   readonly enemies: readonly {
@@ -97,6 +116,7 @@ interface DebugHandle {
 declare global {
   interface Window {
     __CHRONOSHARD_DEBUG__?: DebugHandle;
+    render_game_to_text?: () => string;
   }
 }
 
@@ -181,16 +201,67 @@ async function bootstrap(): Promise<void> {
   let leaderboardDate: string | null = null;
   let submitState: SubmitScoreState = { status: "idle", message: "" };
 
+  let codexOpen = false;
+  let codexTab: CodexTab = "mechanics";
+  let codexElementFilter: CodexElementFilter = "all";
+  let codexRelicFilter: CodexRelicFilter = "all";
+  let codexShowUpgraded = false;
+  let settingsOpen = false;
+  let deckView: DeckViewKind | null = null;
+  let tutorialBonusGranted = false;
+  let tutorialCompletionHandled = false;
+  let hoveredCardSlot: number | null = null;
+
+  const isAnyModalOpen = (): boolean =>
+    paused ||
+    leaderboardOpen ||
+    codexOpen ||
+    settingsOpen ||
+    deckView !== null ||
+    Boolean(run?.mode === "tutorial" && run.tutorial?.completed);
+
+  const applyAllSettings = (): void => {
+    audio.setVolumes(
+      save.settings.masterVolume,
+      save.settings.musicVolume,
+      save.settings.sfxVolume,
+    );
+    if (backend !== "error") {
+      renderer.setVisualOptions({
+        screenShake: save.settings.screenShake,
+        reduceFlashes: save.settings.reduceFlashes,
+        highContrastTelegraphs: save.settings.highContrastTelegraphs,
+      });
+    }
+  };
+  applyAllSettings();
+
   const unlockAudioOnce = (): void => {
     audio.unlock();
+    applyAllSettings();
   };
   window.addEventListener("pointerdown", unlockAudioOnce, { once: true });
   window.addEventListener("keydown", unlockAudioOnce, { once: true });
 
   const input = new InputController({
     isCombatActive: () => screen === "combat" && run?.arena != null,
-    isPaused: () => paused || leaderboardOpen,
+    isPaused: () => isAnyModalOpen(),
     onPauseToggle: () => {
+      if (codexOpen) {
+        codexOpen = false;
+        syncUi(true);
+        return;
+      }
+      if (settingsOpen) {
+        settingsOpen = false;
+        syncUi(true);
+        return;
+      }
+      if (deckView !== null) {
+        deckView = null;
+        syncUi(true);
+        return;
+      }
       if (leaderboardOpen) {
         leaderboardOpen = false;
         syncUi(true);
@@ -202,6 +273,29 @@ async function bootstrap(): Promise<void> {
         audio.playUiClick();
         syncUi(true);
       }
+    },
+    onCodexToggle: () => {
+      audio.unlock();
+      audio.playUiClick();
+      codexOpen = !codexOpen;
+      if (codexOpen) {
+        settingsOpen = false;
+        deckView = null;
+        input.clearAll();
+      }
+      syncUi(true);
+    },
+    onDeckToggle: () => {
+      if (!run) return;
+      audio.unlock();
+      audio.playUiClick();
+      deckView = deckView === null ? "deck" : null;
+      if (deckView !== null) {
+        codexOpen = false;
+        settingsOpen = false;
+        input.clearAll();
+      }
+      syncUi(true);
     },
     onMuteToggle: () => {
       audio.unlock();
@@ -247,14 +341,33 @@ async function bootstrap(): Promise<void> {
     leaderboardEntries,
     leaderboardDate,
     submitState,
+    codexOpen,
+    codexTab,
+    codexElementFilter,
+    codexRelicFilter,
+    codexShowUpgraded,
+    settingsOpen,
+    deckView,
+    tutorialBonusGranted,
   });
 
   const handleSummaryArrival = (): void => {
-    if (!run || !run.summary || recordedCurrentSummary) return;
+    if (!run || !run.summary || recordedCurrentSummary || run.mode === "tutorial") return;
     recordedCurrentSummary = true;
     recordRunResult(save, run.summary);
     persistSave(save, storage);
     submitState = { status: "idle", message: "" };
+  };
+
+  const handleTutorialComplete = (): void => {
+    if (!run?.tutorial?.completed || tutorialCompletionHandled) return;
+    tutorialCompletionHandled = true;
+    tutorialBonusGranted = completeTutorial(save);
+    persistSave(save, storage);
+    audio.playRewardSelect();
+    if (tutorialBonusGranted) {
+      ui.showToast("Tutorial Complete! +50 Chronodust awarded!", "amber", 4000);
+    }
   };
 
   const loadLeaderboardData = async (mode: "standard" | "daily"): Promise<void> => {
@@ -277,13 +390,30 @@ async function bootstrap(): Promise<void> {
     syncUi(true);
   };
 
+  const closeAllModals = (): void => {
+    paused = false;
+    leaderboardOpen = false;
+    codexOpen = false;
+    settingsOpen = false;
+    deckView = null;
+    hoveredCardSlot = null;
+  };
+
+  const clearTransientVfx = (): void => {
+    if (backend !== "error") {
+      renderer.clearVfx();
+    }
+  };
+
   const startNewRun = (mode: "standard" | "daily"): void => {
     audio.unlock();
     audio.playUiClick();
     lastRunMode = mode;
-    paused = false;
-    leaderboardOpen = false;
+    closeAllModals();
+    clearTransientVfx();
     recordedCurrentSummary = false;
+    tutorialCompletionHandled = false;
+    tutorialBonusGranted = false;
     onboardingDismissed = false;
     forgeTab = "upgrade";
     submitState = { status: "idle", message: "" };
@@ -306,22 +436,48 @@ async function bootstrap(): Promise<void> {
     syncUi(true);
   };
 
+  const startTutorial = (): void => {
+    audio.unlock();
+    audio.playUiClick();
+    closeAllModals();
+    clearTransientVfx();
+    recordedCurrentSummary = false;
+    tutorialCompletionHandled = false;
+    tutorialBonusGranted = false;
+    onboardingDismissed = true;
+    input.clearAll();
+    input.setSelectedSlot(null);
+    run = createTutorialRun(save);
+    screen = run.screen;
+    syncUi(true);
+  };
+
   const ui = new UiManager(uiRoot, toastRegion, {
     onPlayStandard: () => startNewRun("standard"),
     onPlayDaily: () => startNewRun("daily"),
+    onPlayTutorial: () => startTutorial(),
+    onSkipTutorialStage: () => {
+      if (!run || run.mode !== "tutorial") return;
+      audio.unlock();
+      audio.playUiClick();
+      clearTransientVfx();
+      advanceTutorialStage(run);
+      handleTutorialComplete();
+      syncUi(true);
+    },
     onOpenSanctum: () => {
       audio.unlock();
       audio.playUiClick();
-      paused = false;
-      leaderboardOpen = false;
+      closeAllModals();
+      clearTransientVfx();
       screen = "sanctum";
       syncUi(true);
     },
     onBackToTitle: () => {
       audio.unlock();
       audio.playUiClick();
-      paused = false;
-      leaderboardOpen = false;
+      closeAllModals();
+      clearTransientVfx();
       input.clearAll();
       input.setSelectedSlot(null);
       run = null;
@@ -333,6 +489,75 @@ async function bootstrap(): Promise<void> {
       audio.unlock();
       audio.playUiClick();
       controlsOpen = !controlsOpen;
+      syncUi(true);
+    },
+    onOpenCodex: () => {
+      audio.unlock();
+      audio.playUiClick();
+      codexOpen = true;
+      settingsOpen = false;
+      deckView = null;
+      input.clearAll();
+      syncUi(true);
+    },
+    onCloseCodex: () => {
+      audio.playUiClick();
+      codexOpen = false;
+      syncUi(true);
+    },
+    onCodexTab: (tab) => {
+      audio.playUiClick();
+      codexTab = tab;
+      syncUi(true);
+    },
+    onCodexFilter: (filter) => {
+      audio.playUiClick();
+      codexElementFilter = filter;
+      syncUi(true);
+    },
+    onCodexRelicFilter: (filter) => {
+      audio.playUiClick();
+      codexRelicFilter = filter;
+      syncUi(true);
+    },
+    onCodexToggleUpgraded: () => {
+      audio.playUiClick();
+      codexShowUpgraded = !codexShowUpgraded;
+      syncUi(true);
+    },
+    onOpenSettings: () => {
+      audio.unlock();
+      audio.playUiClick();
+      settingsOpen = true;
+      codexOpen = false;
+      deckView = null;
+      input.clearAll();
+      syncUi(true);
+    },
+    onCloseSettings: () => {
+      audio.playUiClick();
+      settingsOpen = false;
+      syncUi(true);
+    },
+    onUpdateSettings: (patch: Partial<GameSettings>) => {
+      updateSettings(save, patch);
+      persistSave(save, storage);
+      applyAllSettings();
+      syncUi(true);
+    },
+    onOpenDeck: (kind) => {
+      if (!run) return;
+      audio.unlock();
+      audio.playUiClick();
+      deckView = kind;
+      codexOpen = false;
+      settingsOpen = false;
+      input.clearAll();
+      syncUi(true);
+    },
+    onCloseDeck: () => {
+      audio.playUiClick();
+      deckView = null;
       syncUi(true);
     },
     onOpenLeaderboard: (mode) => {
@@ -366,7 +591,8 @@ async function bootstrap(): Promise<void> {
     },
     onAbandonRun: () => {
       audio.playUiClick();
-      paused = false;
+      closeAllModals();
+      clearTransientVfx();
       input.clearAll();
       input.setSelectedSlot(null);
       run = null;
@@ -378,6 +604,13 @@ async function bootstrap(): Promise<void> {
     onCastCardSlot: (slot) => {
       audio.unlock();
       input.queueCastSlot(slot);
+    },
+    onCycleHand: () => {
+      audio.unlock();
+      input.queueCycleHand();
+    },
+    onCardHover: (slot) => {
+      hoveredCardSlot = slot;
     },
     onSelectMapNode: (nodeId) => {
       if (!run) return;
@@ -681,6 +914,27 @@ async function bootstrap(): Promise<void> {
     get comboCount() {
       return run?.arena ? run.arena.player.comboCount : 0;
     },
+    get reactionsTriggered() {
+      return run?.reactionsTriggered ?? 0;
+    },
+    get tutorialStage() {
+      return run?.mode === "tutorial" && run.tutorial ? run.tutorial.stageIndex : -1;
+    },
+    get tutorialStageId() {
+      return run?.mode === "tutorial" && run.tutorial ? run.tutorial.stageId : null;
+    },
+    get tutorialCompleted() {
+      return save.tutorialCompleted;
+    },
+    get codexOpen() {
+      return codexOpen;
+    },
+    get settingsOpen() {
+      return settingsOpen;
+    },
+    get deckOpen() {
+      return deckView !== null;
+    },
     get playerPos() {
       return run?.arena ? { x: run.arena.player.x, y: run.arena.player.y } : null;
     },
@@ -747,6 +1001,27 @@ async function bootstrap(): Promise<void> {
     enumerable: true,
   });
 
+  window.render_game_to_text = () =>
+    JSON.stringify({
+      screen,
+      mode: run?.mode ?? null,
+      act: run?.act ?? 0,
+      floor: run?.floor ?? 0,
+      hp: run?.arena ? Math.round(run.arena.player.hp) : (run?.hp ?? 0),
+      aegis: run?.arena ? Math.round(run.arena.player.aegis) : 0,
+      flux: run?.arena ? Math.round(run.arena.player.flux) : 0,
+      enemies: run?.arena?.enemies.length ?? 0,
+      combo: run?.arena?.player.comboCount ?? 0,
+      reactions: run?.reactionsTriggered ?? 0,
+      tutorialStage: run?.mode === "tutorial" && run.tutorial ? run.tutorial.stageIndex + 1 : 0,
+      tutorialDone: save.tutorialCompleted,
+      codexOpen,
+      settingsOpen,
+      deckOpen: deckView !== null,
+      paused,
+      errorCount: runtimeErrors.length,
+    });
+
   // Initial render + async Daily Challenge load
   syncUi(true);
   void fetchDailyChallenge().then((info) => {
@@ -761,6 +1036,24 @@ async function bootstrap(): Promise<void> {
   let accumulator = 0;
   let ambientTime = 0;
 
+  const getPreviewCard = (): PreviewCardSpec | null => {
+    if (screen !== "combat" || !run?.arena) return null;
+    const slot = hoveredCardSlot ?? input.getSelectedSlot();
+    if (slot === null) return null;
+    const card = run.arena.hand[slot];
+    if (!card) return null;
+    const def = getCardDef(card.defId);
+    const stats = getCardStats(def, card.upgraded);
+    return {
+      targetType: def.targetType,
+      range: stats.range,
+      arcAngle: stats.arcAngle,
+      spreadAngle: stats.spreadAngle,
+      projectileCount: stats.projectileCount,
+      element: def.element,
+    };
+  };
+
   const frame = (now: number): void => {
     const rawDt = (now - lastFrameTime) / 1000;
     lastFrameTime = now;
@@ -768,7 +1061,7 @@ async function bootstrap(): Promise<void> {
     ambientTime += realDt;
 
     let screenChanged = false;
-    if (screen === "combat" && run?.arena && !paused && !leaderboardOpen) {
+    if (screen === "combat" && run?.arena && !isAnyModalOpen()) {
       accumulator += realDt;
       let steps = 0;
       while (accumulator >= FIXED_DT && steps < 4) {
@@ -790,6 +1083,13 @@ async function bootstrap(): Promise<void> {
           audio.setTimeScale(arena.timeScale);
         }
 
+        if (run.mode === "tutorial" && run.tutorial?.completed) {
+          handleTutorialComplete();
+          screenChanged = true;
+          input.clearAll();
+          break;
+        }
+
         if (run.screen !== prevScreen) {
           screen = run.screen;
           screenChanged = true;
@@ -806,6 +1106,19 @@ async function bootstrap(): Promise<void> {
       accumulator = 0;
     }
 
+    // Update adaptive music context
+    if (screen === "combat" && run?.arena) {
+      const hasBoss = run.arena.enemies.some((e) => e.isBoss && e.hp > 0);
+      audio.setMusicContext(
+        run.mode === "tutorial" ? "tutorial" : hasBoss ? "boss" : "combat",
+        run.arena.player.comboCount,
+      );
+    } else if (screen === "map" || screen === "forge" || screen === "vault" || screen === "event") {
+      audio.setMusicContext("map", 0);
+    } else {
+      audio.setMusicContext("title", 0);
+    }
+
     const aim = input.getAimWorld();
     if (backend !== "error") {
       renderer.renderArena(
@@ -815,6 +1128,7 @@ async function bootstrap(): Promise<void> {
         aim.y,
         input.getSelectedSlot(),
         ambientTime,
+        getPreviewCard(),
       );
     }
 

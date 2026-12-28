@@ -9,4 +9,5 @@ export * from "./relicEngine";
 export * from "./rng";
 export * from "./run";
 export * from "./save";
+export * from "./tutorial";
 export * from "./types";

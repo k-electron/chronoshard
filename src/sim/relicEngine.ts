@@ -62,6 +62,7 @@ export function computeRelicAffixTotals(relics: readonly RelicInstance[]): Relic
 export interface CascadeContext {
   comboCount: number;
   playerHpRatio: number;
+  playerAegis?: number;
   metaDamageBonusPct?: number;
   dailyDamageMult?: number;
   doubleRelicMult?: boolean;
@@ -138,6 +139,8 @@ export function evaluateDamageCascade(
       let addBase = def.baseValue;
       if (def.id === "pendulum_weight") {
         addBase = def.baseValue * relic.counter;
+      } else if (def.id === "vault_magnet" && (ctx.playerAegis ?? 0) <= 0) {
+        continue;
       }
       if (addBase <= 0) continue;
       runningBase += addBase;
@@ -172,6 +175,9 @@ export function evaluateDamageCascade(
     } else if (def.trigger === "xMult") {
       let factor = def.baseValue;
       if (def.id === "sovereign_crest" && ctx.playerHpRatio <= 0.5) {
+        continue;
+      }
+      if (def.id === "tempo_metronome" && relic.counter !== 2) {
         continue;
       }
       if (def.id === "reaper_prism") {
@@ -252,7 +258,7 @@ export interface RelicEventOutcome {
  * and advance stateful relic counters deterministically.
  */
 export function triggerRelicEvent(
-  eventType: "onGraze" | "onDash" | "onKill" | "onCast",
+  eventType: "onGraze" | "onDash" | "onKill" | "onCast" | "onReaction",
   relics: RelicInstance[],
   player: PlayerState,
 ): RelicEventOutcome {
@@ -282,6 +288,14 @@ export function triggerRelicEvent(
       }
     }
 
+    if (eventType === "onCast" && def.id === "tempo_metronome") {
+      const cap = def.maxCounter ?? 3;
+      relic.counter = (relic.counter + 1) % cap;
+      if (relic.counter === 2) {
+        outcome.triggeredNames.push(def.name);
+      }
+    }
+
     if (def.trigger !== eventType) continue;
 
     if (eventType === "onGraze" && def.id === "slipstream_ring") {
@@ -306,6 +320,10 @@ export function triggerRelicEvent(
       }
     } else if (eventType === "onCast" && def.id === "aegis_loom") {
       outcome.aegisGained += def.baseValue;
+      outcome.triggeredNames.push(def.name);
+    } else if (eventType === "onReaction" && def.id === "resonance_core") {
+      outcome.fluxGained += def.baseValue;
+      outcome.aegisGained += 6;
       outcome.triggeredNames.push(def.name);
     }
   }

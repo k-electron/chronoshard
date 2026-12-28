@@ -144,6 +144,7 @@ export function spawnEnemy(
     facingAngle: Math.atan2(arena.player.y - y, arena.player.x - x),
     hitFlash: 0,
     scorchTickTimer: 0,
+    reactionCooldown: 0,
     statuses: {
       fracture: 0,
       scorch: 0,
@@ -253,6 +254,9 @@ export function createArena(params: CreateArenaParams): ArenaState {
       speed: params.speed + affixTotals.speed,
       grazedCount: 0,
       damageDealt: 0,
+      cycleCooldown: 0,
+      reprisalCooldown: 0,
+      dashCount: 0,
     },
     enemies: [],
     projectiles: [],
@@ -280,7 +284,10 @@ export function createArena(params: CreateArenaParams): ArenaState {
     maxComboInArena: 0,
     waveDelayTimer: 0,
     cardsCastCount: 0,
+    reactionsTriggered: 0,
     wasTimeActive: false,
+    tutorialBeacon: null,
+    isTutorial: false,
     floorOffset: params.floorInAct,
     metaDamageBonusPct: params.metaDamageBonusPct ?? 0,
   };
@@ -347,11 +354,117 @@ export function applyDamageToEnemy(
   rng: SeededRng,
   knockbackX = 0,
   knockbackY = 0,
+  fromReaction = false,
 ): boolean {
   if (enemy.hp <= 0) return false;
 
+  // Evaluate Elemental Reactions (guarded against infinite recursion & cooldown)
+  let reactionBonusDmg = 0;
+  if (!fromReaction && enemy.reactionCooldown <= 0) {
+    if ((element === "chrono" || element === "kinetic") && enemy.statuses.stasis > 0) {
+      enemy.statuses.stasis = 0;
+      enemy.reactionCooldown = 0.35;
+      arena.reactionsTriggered += 1;
+      const shatterDmg = Math.max(18, Math.round(rawDamage * 0.45));
+      reactionBonusDmg += shatterDmg;
+      triggerRelicEvent("onReaction", relics, arena.player);
+      arena.events.push({
+        type: "reaction",
+        reaction: "shatter",
+        x: enemy.x,
+        y: enemy.y,
+        damage: shatterDmg,
+        label: "SHATTER!",
+        color: "#67e8f9",
+      });
+      // Spawn 4 radial cyan shrapnel projectiles
+      for (let s = 0; s < 4; s += 1) {
+        const a = (s / 4) * Math.PI * 2 + Math.PI * 0.25;
+        arena.projectiles.push({
+          id: nextUid(arena, "pr"),
+          fromPlayer: true,
+          x: enemy.x + Math.cos(a) * (enemy.radius + 6),
+          y: enemy.y + Math.sin(a) * (enemy.radius + 6),
+          vx: Math.cos(a) * 440,
+          vy: Math.sin(a) * 440,
+          radius: 5,
+          damage: Math.max(8, Math.round(shatterDmg * 0.55)),
+          element: "chrono",
+          life: 0.48,
+          maxLife: 0.48,
+          pierceLeft: 1,
+          ricochetLeft: 0,
+          hitIds: [enemy.id],
+          grazed: false,
+          color: "#67e8f9",
+          knockback: 90,
+          isCrit: false,
+        });
+      }
+    } else if (element === "pyro" && enemy.statuses.fracture > 0) {
+      enemy.statuses.fracture = 0;
+      enemy.reactionCooldown = 0.35;
+      arena.reactionsTriggered += 1;
+      const blastDmg = Math.round(rawDamage * 0.75) + 14;
+      const blastRadius = 110;
+      triggerRelicEvent("onReaction", relics, arena.player);
+      arena.events.push({
+        type: "reaction",
+        reaction: "meltdown",
+        x: enemy.x,
+        y: enemy.y,
+        damage: blastDmg,
+        label: "MELTDOWN!",
+        color: "#fb923c",
+      });
+      arena.events.push({
+        type: "shockwave",
+        x: enemy.x,
+        y: enemy.y,
+        radius: blastRadius,
+        color: "#fb923c",
+        element: "pyro",
+      });
+      for (const other of arena.enemies) {
+        if (other.hp <= 0) continue;
+        if (Math.hypot(other.x - enemy.x, other.y - enemy.y) <= blastRadius + other.radius) {
+          applyStatus(other, "scorch", 3.0, 2);
+          if (other !== enemy) {
+            applyDamageToEnemy(arena, other, blastDmg, "pyro", false, relics, rng, 0, 0, true);
+          } else {
+            reactionBonusDmg += Math.round(blastDmg * 0.65);
+          }
+        }
+      }
+    } else if (
+      element === "chrono" &&
+      enemy.statuses.scorch > 0 &&
+      enemy.statuses.scorchStacks > 0
+    ) {
+      const stacks = enemy.statuses.scorchStacks;
+      enemy.statuses.scorch = 0;
+      enemy.statuses.scorchStacks = 0;
+      enemy.reactionCooldown = 0.35;
+      arena.reactionsTriggered += 1;
+      const shockDmg = stacks * 11 + 12;
+      const fluxRefund = Math.min(20, 4 + stacks * 3);
+      reactionBonusDmg += shockDmg;
+      arena.player.flux = Math.min(arena.player.maxFlux, arena.player.flux + fluxRefund);
+      triggerRelicEvent("onReaction", relics, arena.player);
+      arena.events.push({
+        type: "reaction",
+        reaction: "thermal_shock",
+        x: enemy.x,
+        y: enemy.y,
+        damage: shockDmg,
+        label: "THERMAL SHOCK!",
+        color: "#38bdf8",
+      });
+    }
+  }
+
   const fractureMult = enemy.statuses.fracture > 0 ? 1.35 : 1.0;
-  let finalDmg = Math.max(1, Math.round(rawDamage * fractureMult));
+  let finalDmg = Math.max(1, Math.round((rawDamage + reactionBonusDmg) * fractureMult));
 
   // Absorb shield first if present
   if (enemy.shield > 0) {
@@ -473,7 +586,7 @@ export function applyDamageToEnemy(
         if (other === enemy || other.hp <= 0) continue;
         if (Math.hypot(other.x - enemy.x, other.y - enemy.y) <= burstRadius + other.radius) {
           applyStatus(other, "scorch", 2.5, 1);
-          applyDamageToEnemy(arena, other, 12, "pyro", false, relics, rng);
+          applyDamageToEnemy(arena, other, 12, "pyro", false, relics, rng, 0, 0, true);
         }
       }
     }
@@ -527,7 +640,12 @@ export function applyDamageToEnemy(
   return isKill;
 }
 
-function damagePlayer(arena: ArenaState, amount: number): void {
+function damagePlayer(
+  arena: ArenaState,
+  amount: number,
+  relics: RelicInstance[],
+  rng: SeededRng,
+): void {
   const player = arena.player;
   if (player.invulnTimer > 0 || player.hp <= 0 || arena.cleared) return;
 
@@ -536,6 +654,13 @@ function damagePlayer(arena: ArenaState, amount: number): void {
   player.aegis -= blocked;
   const hpLost = incoming - blocked;
   player.hp = Math.max(0, player.hp - hpLost);
+
+  // Tutorial non-lethal safeguard
+  if (arena.isTutorial && player.hp < 15) {
+    player.hp = 15;
+    player.aegis = Math.min(player.maxHp, player.aegis + 15);
+  }
+
   player.invulnTimer = 0.55;
   arena.hitStopTimer = Math.max(arena.hitStopTimer, 0.06);
   arena.trauma = Math.min(1, arena.trauma + 0.45);
@@ -548,9 +673,102 @@ function damagePlayer(arena: ArenaState, amount: number): void {
     blocked,
   });
 
+  // Bastion Reprisal: fully absorbing a hit with Aegis triggers an emerald counter-pulse
+  if (blocked > 0 && hpLost === 0 && player.reprisalCooldown <= 0) {
+    player.reprisalCooldown = 0.65;
+    arena.reactionsTriggered += 1;
+    const pulseRadius = 135;
+    const pulseDmg = 14 + Math.round(blocked * 0.6);
+    triggerRelicEvent("onReaction", relics, player);
+    arena.events.push({
+      type: "reaction",
+      reaction: "bastion_pulse",
+      x: player.x,
+      y: player.y,
+      damage: pulseDmg,
+      label: "REPRISAL!",
+      color: "#34d399",
+    });
+    arena.events.push({
+      type: "shockwave",
+      x: player.x,
+      y: player.y,
+      radius: pulseRadius,
+      color: "#34d399",
+      element: "aegis",
+    });
+    for (const enemy of arena.enemies) {
+      if (enemy.hp <= 0) continue;
+      const dist = Math.hypot(enemy.x - player.x, enemy.y - player.y);
+      if (dist <= pulseRadius + enemy.radius) {
+        const a = Math.atan2(enemy.y - player.y, enemy.x - player.x);
+        applyDamageToEnemy(
+          arena,
+          enemy,
+          pulseDmg,
+          "aegis",
+          false,
+          relics,
+          rng,
+          Math.cos(a) * 260,
+          Math.sin(a) * 260,
+          true,
+        );
+      }
+    }
+  }
+
   if (player.hp <= 0) {
     arena.failed = true;
   }
+}
+
+export const CYCLE_HAND_COST = 15;
+export const CYCLE_HAND_COOLDOWN = 4.0;
+
+/**
+ * Tactical Hand Cycle: spend 15 Flux to discard the current hand and draw a fresh one.
+ */
+export function cycleHand(arena: ArenaState, rngOverride?: SeededRng): boolean {
+  if (arena.cleared || arena.failed) return false;
+  if (arena.player.cycleCooldown > 0 || arena.player.flux < CYCLE_HAND_COST) return false;
+  if (arena.drawPile.length === 0 && arena.discardPile.length === 0) return false;
+
+  const rng = rngOverride ?? createRng(arena.rngState);
+  arena.player.flux -= CYCLE_HAND_COST;
+  arena.player.cycleCooldown = CYCLE_HAND_COOLDOWN;
+  arena.castTimeTail = Math.max(arena.castTimeTail, 0.14);
+
+  while (arena.hand.length > 0) {
+    const c = arena.hand.pop();
+    if (c) arena.discardPile.push(c);
+  }
+  drawCards(arena, HAND_SIZE, rng);
+  arena.cardDrawTimer = CARD_REFILL_INTERVAL;
+
+  arena.events.push({
+    type: "cardCast",
+    cardDefId: "cycle_hand",
+    cardName: "Cycle Hand",
+    targetType: "self",
+    element: "chrono",
+    x: arena.player.x,
+    y: arena.player.y,
+    angle: arena.player.aimAngle,
+  });
+  arena.events.push({
+    type: "shockwave",
+    x: arena.player.x,
+    y: arena.player.y,
+    radius: 72,
+    color: "#38bdf8",
+    element: "chrono",
+  });
+
+  if (!rngOverride) {
+    arena.rngState = rng.getState();
+  }
+  return true;
 }
 
 /**
@@ -582,6 +800,7 @@ export function tryDash(
   player.dashDirX = dx;
   player.dashDirY = dy;
   player.dashTimer = DASH_DURATION;
+  player.dashCount += 1;
   player.invulnTimer = Math.max(player.invulnTimer, DASH_DURATION + 0.08);
   player.dashCooldown = DASH_BASE_COOLDOWN * (1 - affixTotals.dashCooldownReduction);
   arena.castTimeTail = Math.max(arena.castTimeTail, 0.16);
@@ -669,6 +888,7 @@ export function castCardSlot(
           {
             comboCount: arena.player.comboCount,
             playerHpRatio: arena.player.hp / Math.max(1, arena.player.maxHp),
+            playerAegis: arena.player.aegis,
             metaDamageBonusPct: internal.metaDamageBonusPct ?? 0,
             doubleRelicMult,
           },
@@ -1018,7 +1238,12 @@ function spawnRadialBurst(
   }
 }
 
-function fireEnemyTelegraph(arena: ArenaState, enemy: EnemyEntity): boolean {
+function fireEnemyTelegraph(
+  arena: ArenaState,
+  enemy: EnemyEntity,
+  relics: RelicInstance[],
+  rng: SeededRng,
+): boolean {
   const angle = enemy.telegraphAngle;
   const speed = enemy.projectileSpeed;
   const phaseBoost = enemy.isBoss ? enemy.phase - 1 : 0;
@@ -1144,7 +1369,7 @@ function fireEnemyTelegraph(arena: ArenaState, enemy: EnemyEntity): boolean {
       // Immediately check ring hit once
       const dist = Math.hypot(arena.player.x - enemy.telegraphX, arena.player.y - enemy.telegraphY);
       if (dist <= enemy.telegraphRadius + arena.player.radius * 0.5) {
-        damagePlayer(arena, enemy.projectileDamage);
+        damagePlayer(arena, enemy.projectileDamage, relics, rng);
       }
       arena.events.push({
         type: "shockwave",
@@ -1211,6 +1436,9 @@ export function stepArena(
 
   // Handle card cast input (or left-click quick-cast slot 0 if affordable)
   const rng = createRng(arena.rngState);
+  if (input.cyclePressed) {
+    cycleHand(arena, rng);
+  }
   if (input.castSlot !== null && input.castSlot >= 0) {
     castCardSlot(arena, input.castSlot, relics, rng);
   } else if (input.firePressed) {
@@ -1264,6 +1492,12 @@ export function stepArena(
   const player = arena.player;
   if (player.invulnTimer > 0) player.invulnTimer = Math.max(0, player.invulnTimer - clampedRealDt);
   if (player.dashCooldown > 0) player.dashCooldown = Math.max(0, player.dashCooldown - simDt);
+  if (player.cycleCooldown > 0) {
+    player.cycleCooldown = Math.max(0, player.cycleCooldown - clampedRealDt);
+  }
+  if (player.reprisalCooldown > 0) {
+    player.reprisalCooldown = Math.max(0, player.reprisalCooldown - clampedRealDt);
+  }
 
   // Flux regenerates gently even in slow-mo so players can always recover and strategize
   const fluxDt = Math.max(simDt, clampedRealDt * 0.34);
@@ -1378,6 +1612,9 @@ export function stepArena(
   for (const enemy of arena.enemies) {
     if (enemy.hp <= 0) continue;
     if (enemy.hitFlash > 0) enemy.hitFlash = Math.max(0, enemy.hitFlash - clampedRealDt);
+    if (enemy.reactionCooldown > 0) {
+      enemy.reactionCooldown = Math.max(0, enemy.reactionCooldown - clampedRealDt);
+    }
 
     // Status ticks
     if (enemy.statuses.fracture > 0) {
@@ -1392,7 +1629,7 @@ export function stepArena(
       if (enemy.scorchTickTimer <= 0) {
         enemy.scorchTickTimer = 0.5;
         const dot = Math.max(2, enemy.statuses.scorchStacks * 6);
-        applyDamageToEnemy(arena, enemy, dot, "pyro", false, relics, rng);
+        applyDamageToEnemy(arena, enemy, dot, "pyro", false, relics, rng, 0, 0, true);
         if (enemy.hp <= 0) continue;
       }
       if (enemy.statuses.scorch <= 0) enemy.statuses.scorchStacks = 0;
@@ -1426,7 +1663,7 @@ export function stepArena(
         }
       }
       if (enemy.telegraphTimer <= 0) {
-        const startedCharge = fireEnemyTelegraph(arena, enemy);
+        const startedCharge = fireEnemyTelegraph(arena, enemy, relics, rng);
         if (!startedCharge) {
           enemy.aiState = "recover";
           enemy.stateTimer = enemy.isBoss ? 0.45 : 0.65;
@@ -1526,7 +1763,7 @@ export function stepArena(
     // Contact damage against player
     const pd = Math.hypot(player.x - enemy.x, player.y - enemy.y);
     if (pd <= player.radius + enemy.radius - 2) {
-      damagePlayer(arena, enemy.contactDamage);
+      damagePlayer(arena, enemy.contactDamage, relics, rng);
     }
   }
 
@@ -1607,7 +1844,7 @@ export function stepArena(
       const dist = Math.hypot(player.x - p.x, player.y - p.y);
       const grazeMargin = GRAZE_MARGIN + (arena.dailyModifierId === "chronostorm" ? 18 : 0);
       if (dist <= player.radius + p.radius) {
-        damagePlayer(arena, p.damage);
+        damagePlayer(arena, p.damage, relics, rng);
         arena.projectiles.splice(i, 1);
       } else if (!p.grazed && dist <= player.radius + grazeMargin + p.radius) {
         p.grazed = true;

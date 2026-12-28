@@ -1,8 +1,9 @@
 import type { DailyChallengeInfo, LeaderboardEntry } from "../net/api.js";
-import { getCardDef, getCardStats } from "../sim/index.js";
+import { CYCLE_HAND_COST, evaluateDamageCascade, getCardDef, getCardStats } from "../sim/index.js";
 import type {
   AspectId,
   CardInstance,
+  GameSettings,
   RunState,
   SanctumSave,
   SanctumUpgradeId,
@@ -10,7 +11,15 @@ import type {
   VfxEvent,
 } from "../sim/types.js";
 import {
+  type CodexElementFilter,
+  type CodexRelicFilter,
+  type CodexTab,
+  renderCodexModalHtml,
+} from "./codex.js";
+import {
+  type DeckViewKind,
   type ForgeTab,
+  renderDeckModalHtml,
   renderEventOverlayHtml,
   renderForgeOverlayHtml,
   renderLeaderboardModalHtml,
@@ -18,8 +27,10 @@ import {
   renderPauseModalHtml,
   renderRewardOverlayHtml,
   renderSanctumOverlayHtml,
+  renderSettingsModalHtml,
   renderSummaryModalHtml,
   renderTitleScreenHtml,
+  renderTutorialCompleteModalHtml,
   renderVaultOverlayHtml,
 } from "./overlays.js";
 import {
@@ -28,6 +39,7 @@ import {
   getCardDescription,
   getCardSummaryStat,
   renderRelicRackHtml,
+  renderReorderRelicStripHtml,
 } from "./shared.js";
 
 export interface SubmitScoreState {
@@ -56,21 +68,44 @@ export interface UiSnapshot {
   leaderboardEntries: readonly LeaderboardEntry[];
   leaderboardDate: string | null;
   submitState: SubmitScoreState;
+  codexOpen: boolean;
+  codexTab: CodexTab;
+  codexElementFilter: CodexElementFilter;
+  codexRelicFilter: CodexRelicFilter;
+  codexShowUpgraded: boolean;
+  settingsOpen: boolean;
+  deckView: DeckViewKind | null;
+  tutorialBonusGranted: boolean;
 }
 
 export interface UiActions {
   onPlayStandard(): void;
   onPlayDaily(): void;
+  onPlayTutorial(): void;
+  onSkipTutorialStage(): void;
   onOpenSanctum(): void;
   onBackToTitle(): void;
   onToggleControls(): void;
   onOpenLeaderboard(mode?: "standard" | "daily"): void;
   onCloseLeaderboard(): void;
   onRefreshLeaderboard(): void;
+  onOpenCodex(): void;
+  onCloseCodex(): void;
+  onCodexTab(tab: CodexTab): void;
+  onCodexFilter(filter: CodexElementFilter): void;
+  onCodexRelicFilter(filter: CodexRelicFilter): void;
+  onCodexToggleUpgraded(): void;
+  onOpenSettings(): void;
+  onCloseSettings(): void;
+  onUpdateSettings(patch: Partial<GameSettings>): void;
+  onOpenDeck(kind: DeckViewKind): void;
+  onCloseDeck(): void;
   onToggleMute(): void;
   onTogglePause(): void;
   onAbandonRun(): void;
   onCastCardSlot(slot: number): void;
+  onCycleHand(): void;
+  onCardHover(slot: number | null): void;
   onSelectMapNode(nodeId: string): void;
   onReorderRelic(fromIndex: number, toIndex: number): void;
   onClaimRelic(relicUid: string): void;
@@ -109,6 +144,9 @@ interface HudRefs {
   timeFlowEl: HTMLElement;
   timeFlowText: HTMLElement;
   muteBtn: HTMLButtonElement;
+  bossBarEl: HTMLElement;
+  tutorialBarEl: HTMLElement;
+  cascadeRibbonEl: HTMLElement;
   fluxValEl: HTMLElement;
   fluxMaxEl: HTMLElement;
   fluxOrbs: HTMLElement[];
@@ -117,8 +155,22 @@ interface HudRefs {
   exhaustCountEl: HTMLElement;
   dashPillEl: HTMLElement;
   dashTextEl: HTMLElement;
+  cycleBtn: HTMLButtonElement;
+  cycleTextEl: HTMLElement;
   hintEl: HTMLElement;
   handDockEl: HTMLElement;
+}
+
+function getCardReactionHint(element: string, status?: string): string {
+  if (status === "stasis")
+    return "Applies Stasis (65% slow). Follow with Chrono/Kinetic → SHATTER!";
+  if (status === "fracture") return "Applies Fracture (+35% dmg). Follow with Pyro → MELTDOWN!";
+  if (status === "scorch") return "Applies Scorch burn. Follow with Chrono → THERMAL SHOCK!";
+  if (element === "chrono") return "Triggers SHATTER on Stasis or THERMAL SHOCK on Scorch.";
+  if (element === "pyro") return "Triggers MELTDOWN AoE blast on Fractured enemies.";
+  if (element === "kinetic") return "Triggers SHATTER burst on enemies in Stasis.";
+  if (element === "aegis") return "Full Aegis block triggers REPRISAL emerald counter-shockwave.";
+  return "";
 }
 
 export class UiManager {
@@ -135,8 +187,11 @@ export class UiManager {
   private lastModalKey = "";
   private lastRelicSignature = "";
   private lastHandSignature = "";
+  private lastBossSignature = "";
+  private lastTutorialSignature = "";
   private lastHudPushTime = 0;
   private returnFocusEl: HTMLElement | null = null;
+  private cascadeFadeTimer: number | null = null;
 
   constructor(uiRoot: HTMLElement, toastRegion: HTMLElement, actions: UiActions) {
     this.uiRoot = uiRoot;
@@ -182,16 +237,38 @@ export class UiManager {
           );
           if (chip) {
             chip.classList.remove("pulse");
-            // Force reflow so rapid consecutive cascades re-trigger animation cleanly
             void chip.offsetWidth;
             chip.classList.add("pulse");
           }
         }
+        this.showCascadeRibbon(ev.breakdown.steps, ev.breakdown.total, ev.breakdown.crit);
       }
     }
   }
 
-  /** Force immediate full sync of overlays and HUD (e.g. after screen transitions or clicks). */
+  private showCascadeRibbon(
+    steps: readonly { valueText: string; kind: string }[],
+    total: number,
+    crit: boolean,
+  ): void {
+    const ribbon = this.hudRefs?.cascadeRibbonEl;
+    if (!ribbon || steps.length === 0) return;
+    const pills = steps
+      .slice(0, 5)
+      .map(
+        (s) => `<span class="cr-step cr-${escapeHtml(s.kind)}">${escapeHtml(s.valueText)}</span>`,
+      )
+      .join(`<span class="cr-arrow">→</span>`);
+    ribbon.innerHTML = `<span class="cr-label">CASCADE</span>${pills}<span class="cr-arrow">=</span><strong class="cr-total tabular">${Math.round(total)}${crit ? "★" : ""}</strong>`;
+    ribbon.classList.remove("hidden", "fade");
+    if (this.cascadeFadeTimer !== null) {
+      window.clearTimeout(this.cascadeFadeTimer);
+    }
+    this.cascadeFadeTimer = window.setTimeout(() => {
+      ribbon.classList.add("fade");
+    }, 2000);
+  }
+
   public sync(snapshot: UiSnapshot, forceHud = false): void {
     const inCombat = snapshot.screen === "combat" && snapshot.run?.arena != null;
 
@@ -204,9 +281,9 @@ export class UiManager {
       }
     } else {
       this.hudContainer.classList.add("hidden");
+      this.actions.onCardHover(null);
     }
 
-    // Screen overlay (skip rewriting while strictly inside combat)
     const screenKey = inCombat ? "combat" : this.computeScreenKey(snapshot);
     if (screenKey !== this.lastScreenKey) {
       const prevWasCombat = this.lastScreenKey === "combat";
@@ -214,12 +291,18 @@ export class UiManager {
       this.renderScreen(snapshot);
       if (prevWasCombat && !inCombat) {
         this.focusFirstInteractive(this.screenContainer);
-      } else if (!inCombat && !snapshot.paused && !snapshot.leaderboardOpen) {
+      } else if (
+        !inCombat &&
+        !snapshot.paused &&
+        !snapshot.leaderboardOpen &&
+        !snapshot.codexOpen &&
+        !snapshot.settingsOpen &&
+        !snapshot.deckView
+      ) {
         this.focusFirstInteractive(this.screenContainer);
       }
     }
 
-    // Modal overlay (Pause / Leaderboard / Summary)
     const modalKey = this.computeModalKey(snapshot);
     if (modalKey !== this.lastModalKey) {
       const hadModal = this.lastModalKey !== "none";
@@ -242,9 +325,56 @@ export class UiManager {
   }
 
   public destroy(): void {
+    if (this.cascadeFadeTimer !== null) {
+      window.clearTimeout(this.cascadeFadeTimer);
+      this.cascadeFadeTimer = null;
+    }
     this.uiRoot.removeEventListener("click", this.onClickBound);
+    this.uiRoot.removeEventListener("input", this.onInputBound);
+    this.uiRoot.removeEventListener("change", this.onChangeBound);
+    this.uiRoot.removeEventListener("pointerover", this.onPointerOverBound);
+    this.uiRoot.removeEventListener("pointerout", this.onPointerOutBound);
     this.uiRoot.replaceChildren();
   }
+
+  private readonly onPointerOverBound = (e: Event): void => {
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+    const cardBtn = target.closest<HTMLElement>(".card-tile[data-slot]");
+    if (cardBtn) {
+      const slot = Number(cardBtn.dataset.slot);
+      if (Number.isInteger(slot)) this.actions.onCardHover(slot);
+    }
+  };
+
+  private readonly onPointerOutBound = (e: Event): void => {
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+    const cardBtn = target.closest<HTMLElement>(".card-tile[data-slot]");
+    if (!cardBtn) return;
+    const related = e instanceof PointerEvent ? e.relatedTarget : null;
+    if (related instanceof Element && cardBtn.contains(related)) return;
+    this.actions.onCardHover(null);
+  };
+
+  private readonly onInputBound = (e: Event): void => {
+    const target = e.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    const key = target.dataset.setting;
+    if (!key || target.type !== "range") return;
+    const val = Math.max(0, Math.min(1, Number(target.value) / 100));
+    const strong = target.closest(".setting-row")?.querySelector("strong");
+    if (strong) strong.textContent = `${Math.round(val * 100)}%`;
+    this.actions.onUpdateSettings({ [key]: val } as Partial<GameSettings>);
+  };
+
+  private readonly onChangeBound = (e: Event): void => {
+    const target = e.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    const key = target.dataset.setting;
+    if (!key || target.type !== "checkbox") return;
+    this.actions.onUpdateSettings({ [key]: target.checked } as Partial<GameSettings>);
+  };
 
   private readonly onClickBound = (e: Event): void => {
     const target = e.target;
@@ -263,6 +393,12 @@ export class UiManager {
       case "play-daily":
         this.actions.onPlayDaily();
         break;
+      case "play-tutorial":
+        this.actions.onPlayTutorial();
+        break;
+      case "skip-tutorial-stage":
+        this.actions.onSkipTutorialStage();
+        break;
       case "open-sanctum":
       case "summary-sanctum":
         this.actions.onOpenSanctum();
@@ -272,6 +408,47 @@ export class UiManager {
         break;
       case "toggle-controls":
         this.actions.onToggleControls();
+        break;
+      case "open-codex":
+        this.actions.onOpenCodex();
+        break;
+      case "close-codex":
+        this.actions.onCloseCodex();
+        break;
+      case "codex-tab": {
+        const tab = actionEl.dataset.tab as CodexTab | undefined;
+        if (tab) this.actions.onCodexTab(tab);
+        break;
+      }
+      case "codex-filter": {
+        const filter = actionEl.dataset.filter as CodexElementFilter | undefined;
+        if (filter) this.actions.onCodexFilter(filter);
+        break;
+      }
+      case "codex-relic-filter": {
+        const filter = actionEl.dataset.filter as CodexRelicFilter | undefined;
+        if (filter) this.actions.onCodexRelicFilter(filter);
+        break;
+      }
+      case "codex-toggle-upgraded":
+        this.actions.onCodexToggleUpgraded();
+        break;
+      case "open-settings":
+        this.actions.onOpenSettings();
+        break;
+      case "close-settings":
+        this.actions.onCloseSettings();
+        break;
+      case "open-deck":
+        this.actions.onOpenDeck("deck");
+        break;
+      case "open-pile": {
+        const kind = actionEl.dataset.pile as DeckViewKind | undefined;
+        if (kind) this.actions.onOpenDeck(kind);
+        break;
+      }
+      case "close-deck":
+        this.actions.onCloseDeck();
         break;
       case "open-leaderboard":
         this.actions.onOpenLeaderboard();
@@ -302,6 +479,9 @@ export class UiManager {
         if (Number.isInteger(slot)) this.actions.onCastCardSlot(slot);
         break;
       }
+      case "cycle-hand":
+        this.actions.onCycleHand();
+        break;
       case "select-node": {
         const nodeId = actionEl.dataset.nodeId;
         if (nodeId) this.actions.onSelectMapNode(nodeId);
@@ -415,6 +595,10 @@ export class UiManager {
 
   private bindDelegatedEvents(): void {
     this.uiRoot.addEventListener("click", this.onClickBound);
+    this.uiRoot.addEventListener("input", this.onInputBound);
+    this.uiRoot.addEventListener("change", this.onChangeBound);
+    this.uiRoot.addEventListener("pointerover", this.onPointerOverBound);
+    this.uiRoot.addEventListener("pointerout", this.onPointerOutBound);
   }
 
   private initHudDom(): void {
@@ -427,65 +611,76 @@ export class UiManager {
               <div id="hud-hp-fill" class="hp-bar-fill"></div>
               <span id="hud-hp" class="hp-bar-text tabular">82 / 82</span>
             </div>
-            <span id="hud-aegis-badge" class="aegis-badge hidden" aria-label="Aegis shield">
+            <span id="hud-aegis-badge" class="aegis-badge hidden" title="Aegis Shield absorbs hits before HP. Full block triggers REPRISAL shockwave!" aria-label="Aegis shield">
               <span aria-hidden="true">⬡</span><span id="hud-aegis" class="tabular">0</span>
             </span>
           </div>
           <div class="hud-stats-row">
             <span class="hud-stat">ACT/FL <strong id="hud-floor" class="tabular">1-1</strong></span>
             <span class="hud-stat">SCORE <strong id="hud-score" class="tabular">0</strong></span>
-            <span id="hud-combo" class="combo-badge inactive tabular">0×</span>
+            <span id="hud-combo" class="combo-badge inactive tabular" title="Combo grows on Kills and near-miss Grazes">0×</span>
           </div>
         </div>
 
         <div id="hud-relic-rack" class="relic-rack glass-pill" aria-label="Equipped Prism Relics"></div>
 
         <div class="hud-top-right">
-          <div id="hud-time-flow" class="time-flow-pill" aria-live="off">
+          <div id="hud-time-flow" class="time-flow-pill" title="Time crawls at 5% while still, snaps to 100% when moving/dashing/casting" aria-live="off">
             <span class="tf-dot" aria-hidden="true"></span>
             <span id="hud-time-flow-text" class="tabular">5% TACTICAL</span>
           </div>
+          <button id="btn-hud-codex" type="button" class="btn btn-ghost btn-icon" data-action="open-codex" aria-label="Open Prism Codex" title="Prism Codex (C)">?</button>
+          <button id="btn-hud-settings" type="button" class="btn btn-ghost btn-icon" data-action="open-settings" aria-label="Open settings" title="Settings">⚙</button>
           <button id="btn-mute" type="button" class="btn btn-ghost btn-icon" data-action="toggle-mute" aria-label="Toggle mute" title="Mute (M)">🔊</button>
           <button id="btn-pause" type="button" class="btn btn-ghost btn-icon" data-action="pause-open" aria-label="Pause game" title="Pause (P / Esc)">⏸</button>
         </div>
       </div>
 
+      <div id="hud-boss-bar" class="hud-boss-bar hidden" aria-live="off"></div>
+      <div id="hud-tutorial-bar" class="hud-tutorial-bar hidden" aria-live="polite"></div>
+
       <div class="hud-center">
         <div id="hud-onboarding" class="onboarding-hint">
           <span><span class="kbd">WASD</span> move</span>
           <span><span class="kbd">SPACE</span> dash</span>
-          <span><span class="kbd">1–4</span> / Click cast</span>
+          <span><span class="kbd">1–4</span> cast</span>
+          <span><span class="kbd">R</span> cycle</span>
+          <span><span class="kbd">C</span> codex</span>
         </div>
       </div>
 
-      <div class="hud-bottom">
-        <div class="hud-side-cluster glass-panel">
-          <div class="flux-readout tabular">
-            <strong id="hud-flux">100</strong>
-            <span>/ <span id="hud-flux-max">100</span> FLX</span>
+      <div class="hud-bottom-wrap">
+        <div id="hud-cascade-ribbon" class="cascade-ribbon hidden" aria-live="off"></div>
+        <div class="hud-bottom">
+          <div class="hud-side-cluster glass-panel">
+            <div class="flux-readout tabular" title="Flux casts cards & regenerates even in 5% slow-mo">
+              <strong id="hud-flux">100</strong>
+              <span>/ <span id="hud-flux-max">100</span> FLX</span>
+            </div>
+            <div id="hud-flux-orbs" class="flux-orbs" aria-hidden="true">
+              <div class="flux-orb"><div class="flux-orb-fill"></div></div>
+              <div class="flux-orb"><div class="flux-orb-fill"></div></div>
+              <div class="flux-orb"><div class="flux-orb-fill"></div></div>
+              <div class="flux-orb"><div class="flux-orb-fill"></div></div>
+            </div>
+            <div class="pile-counts tabular">
+              <button type="button" class="pile-btn" data-action="open-pile" data-pile="draw" title="Inspect Draw Pile">D:<strong id="hud-draw">0</strong></button>
+              <button type="button" class="pile-btn" data-action="open-pile" data-pile="discard" title="Inspect Discard Pile">R:<strong id="hud-discard">0</strong></button>
+              <button type="button" class="pile-btn" data-action="open-pile" data-pile="exhaust" title="Inspect Exhaust Pile">X:<strong id="hud-exhaust">0</strong></button>
+            </div>
           </div>
-          <div id="hud-flux-orbs" class="flux-orbs" aria-hidden="true">
-            <div class="flux-orb"><div class="flux-orb-fill"></div></div>
-            <div class="flux-orb"><div class="flux-orb-fill"></div></div>
-            <div class="flux-orb"><div class="flux-orb-fill"></div></div>
-            <div class="flux-orb"><div class="flux-orb-fill"></div></div>
-          </div>
-          <div class="pile-counts tabular">
-            <span title="Draw pile">D:<strong id="hud-draw">0</strong></span>
-            <span title="Discard pile">R:<strong id="hud-discard">0</strong></span>
-            <span title="Exhaust pile">X:<strong id="hud-exhaust">0</strong></span>
-          </div>
-        </div>
 
-        <div id="hud-hand" class="hand-dock" aria-label="Active card hand"></div>
+          <div id="hud-hand" class="hand-dock" aria-label="Active card hand"></div>
 
-        <div class="hud-side-cluster right glass-panel">
-          <div id="hud-dash-pill" class="dash-pill">
-            <span class="kbd">SPACE</span>
-            <span id="hud-dash-text" class="tabular">READY</span>
-          </div>
-          <div class="pile-counts" style="font-size:9.5px;color:var(--text-muted)">
-            <span>Click slot or press 1–4</span>
+          <div class="hud-side-cluster right glass-panel">
+            <div id="hud-dash-pill" class="dash-pill" title="Phase Dash grants i-frames. Graze bullets for +Flux!">
+              <span class="kbd">SPACE</span>
+              <span id="hud-dash-text" class="tabular">READY</span>
+            </div>
+            <button id="btn-cycle-hand" type="button" class="dash-pill cycle-btn" data-action="cycle-hand" title="Discard hand & draw 4 fresh cards (15 Flux, 4s CD)">
+              <span class="kbd">R</span>
+              <span id="hud-cycle-text" class="tabular">CYCLE · ${CYCLE_HAND_COST}</span>
+            </button>
           </div>
         </div>
       </div>
@@ -512,6 +707,9 @@ export class UiManager {
       timeFlowEl: q("#hud-time-flow"),
       timeFlowText: q("#hud-time-flow-text"),
       muteBtn: q<HTMLButtonElement>("#btn-mute"),
+      bossBarEl: q("#hud-boss-bar"),
+      tutorialBarEl: q("#hud-tutorial-bar"),
+      cascadeRibbonEl: q("#hud-cascade-ribbon"),
       fluxValEl: q("#hud-flux"),
       fluxMaxEl: q("#hud-flux-max"),
       fluxOrbs: orbFills,
@@ -520,6 +718,8 @@ export class UiManager {
       exhaustCountEl: q("#hud-exhaust"),
       dashPillEl: q("#hud-dash-pill"),
       dashTextEl: q("#hud-dash-text"),
+      cycleBtn: q<HTMLButtonElement>("#btn-cycle-hand"),
+      cycleTextEl: q("#hud-cycle-text"),
       hintEl: q("#hud-onboarding"),
       handDockEl: q("#hud-hand"),
     };
@@ -544,13 +744,15 @@ export class UiManager {
       refs.aegisBadge.classList.add("hidden");
     }
 
-    refs.floorEl.textContent = `${run.act}-${run.floor}`;
+    refs.floorEl.textContent =
+      run.mode === "tutorial" && run.tutorial
+        ? `T-${run.tutorial.stageIndex + 1}`
+        : `${run.act}-${run.floor}`;
     refs.scoreEl.textContent = run.score.toLocaleString();
 
     refs.comboEl.textContent = `${p.comboCount}×`;
     refs.comboEl.classList.toggle("inactive", p.comboCount <= 0);
 
-    // Time-flow pill
     const pct = Math.round(arena.timeScale * 100);
     const active = arena.timeScale > 0.3;
     refs.timeFlowEl.classList.toggle("active", active);
@@ -559,7 +761,6 @@ export class UiManager {
     refs.muteBtn.textContent = snapshot.muted ? "🔇" : "🔊";
     refs.muteBtn.setAttribute("aria-pressed", snapshot.muted ? "true" : "false");
 
-    // Flux orbs
     const fluxInt = Math.floor(p.flux);
     refs.fluxValEl.textContent = String(fluxInt);
     refs.fluxMaxEl.textContent = String(Math.round(p.maxFlux));
@@ -575,25 +776,103 @@ export class UiManager {
     refs.discardCountEl.textContent = String(arena.discardPile.length);
     refs.exhaustCountEl.textContent = String(arena.exhaustPile.length);
 
-    // Dash readiness
     const dashReady = p.dashCooldown <= 0.02;
     refs.dashPillEl.classList.toggle("cooling", !dashReady);
     refs.dashTextEl.textContent = dashReady ? "READY" : `${p.dashCooldown.toFixed(1)}s`;
 
-    // Floor 1 onboarding hint
-    const showHint = run.floor <= 1 && !snapshot.onboardingDismissed;
-    refs.hintEl.classList.toggle("fade-out", !showHint);
-    refs.hintEl.classList.toggle("hidden", run.floor > 1);
+    const cycleReady = p.cycleCooldown <= 0.02 && p.flux >= CYCLE_HAND_COST;
+    refs.cycleBtn.disabled = !cycleReady;
+    refs.cycleBtn.classList.toggle("cooling", !cycleReady);
+    refs.cycleTextEl.textContent =
+      p.cycleCooldown > 0.05 ? `${p.cycleCooldown.toFixed(1)}s` : `CYCLE · ${CYCLE_HAND_COST}`;
 
-    // Relic rack (rebuild only when order/uid list changes)
-    const relicSig = run.relics.map((r) => `${r.uid}:${r.rarity}`).join("|");
+    // Onboarding hint hidden in tutorial (Tutorial Briefing Bar takes its place)
+    const showHint =
+      run.mode !== "tutorial" &&
+      snapshot.save.settings.showInRunHints &&
+      run.floor <= 1 &&
+      !snapshot.onboardingDismissed;
+    refs.hintEl.classList.toggle("fade-out", !showHint);
+    refs.hintEl.classList.toggle("hidden", run.mode === "tutorial" || run.floor > 1);
+
+    // Boss Health Bar
+    const boss = arena.enemies.find((e) => e.isBoss && e.hp > 0);
+    if (boss) {
+      const bSig = `${boss.id}:${Math.ceil(boss.hp)}:${Math.ceil(boss.shield)}:${boss.phase}:${boss.statuses.fracture > 0 ? 1 : 0}:${boss.statuses.scorchStacks}:${boss.statuses.stasis > 0 ? 1 : 0}`;
+      if (bSig !== this.lastBossSignature) {
+        this.lastBossSignature = bSig;
+        const hpFrac = Math.max(0, Math.min(100, (boss.hp / Math.max(1, boss.maxHp)) * 100));
+        const shFrac = Math.min(100, (boss.shield / Math.max(1, boss.maxHp * 0.4)) * 100);
+        const statuses: string[] = [];
+        if (boss.statuses.fracture > 0) statuses.push(`<span class="bs-tag frac">FRACTURE</span>`);
+        if (boss.statuses.scorchStacks > 0)
+          statuses.push(`<span class="bs-tag scor">SCORCH ×${boss.statuses.scorchStacks}</span>`);
+        if (boss.statuses.stasis > 0) statuses.push(`<span class="bs-tag stas">STASIS</span>`);
+        refs.bossBarEl.innerHTML = `
+          <div class="boss-bar-head">
+            <strong class="boss-name">${escapeHtml(boss.name)}</strong>
+            <div class="boss-tags">${statuses.join("")}<span class="boss-phase-pill">PHASE ${boss.phase}/3</span></div>
+            <span class="boss-hp-num tabular">${Math.ceil(boss.hp)} / ${boss.maxHp}</span>
+          </div>
+          <div class="boss-track">
+            <div class="boss-fill" style="width:${hpFrac}%"></div>
+            ${boss.shield > 0 ? `<div class="boss-shield-fill" style="width:${shFrac}%"></div>` : ""}
+            <span class="boss-notch" style="left:66.6%"></span>
+            <span class="boss-notch" style="left:33.3%"></span>
+          </div>
+        `;
+      }
+      refs.bossBarEl.classList.remove("hidden");
+    } else {
+      refs.bossBarEl.classList.add("hidden");
+    }
+
+    // Tutorial Briefing Bar
+    if (run.mode === "tutorial" && run.tutorial) {
+      const tut = run.tutorial;
+      const tSig = `${tut.stageIndex}:${tut.objectives.map((o) => (o.done ? 1 : 0)).join("")}:${run.relics.map((r) => r.uid).join(",")}`;
+      if (tSig !== this.lastTutorialSignature) {
+        this.lastTutorialSignature = tSig;
+        const objs = tut.objectives
+          .map(
+            (o) =>
+              `<span class="tut-obj ${o.done ? "done" : ""}"><span aria-hidden="true">${o.done ? "✓" : "○"}</span> ${escapeHtml(o.label)}</span>`,
+          )
+          .join("");
+        const reorderInline =
+          tut.stageIndex === 5
+            ? `<div class="tut-reorder-inline">${renderReorderRelicStripHtml(run.relics)}</div>`
+            : "";
+        refs.tutorialBarEl.innerHTML = `
+          <div class="tut-bar-top">
+            <span class="tut-stage-badge tabular">STAGE ${tut.stageIndex + 1}/${tut.totalStages}</span>
+            <strong class="tut-title">${escapeHtml(tut.title)}</strong>
+            <span class="tut-sub">${escapeHtml(tut.subtitle)}</span>
+            <div class="tut-actions">
+              <button type="button" class="btn btn-ghost btn-sm" data-action="skip-tutorial-stage">Skip Step</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="back-title">Exit</button>
+            </div>
+          </div>
+          <div class="tut-obj-row">${objs}</div>
+          ${reorderInline}
+        `;
+      }
+      refs.tutorialBarEl.classList.remove("hidden");
+    } else {
+      refs.tutorialBarEl.classList.add("hidden");
+    }
+
+    // Relic rack
+    const relicSig = run.relics.map((r) => `${r.uid}:${r.rarity}:${r.counter}`).join("|");
     if (relicSig !== this.lastRelicSignature) {
       this.lastRelicSignature = relicSig;
       refs.relicRackEl.innerHTML = renderRelicRackHtml(run.relics);
     }
 
-    // Hand cards (rebuild only when hand uids/upgraded/selection/affordability change)
-    const handSig = `${snapshot.selectedSlot ?? -1}|${[0, 1, 2, 3]
+    // Hand cards (include combo/aegis/relicSig so live damage numbers stay accurate!)
+    const handSig = `${snapshot.selectedSlot ?? -1}|${p.comboCount}|${p.aegis > 0 ? 1 : 0}|${relicSig}|${[
+      0, 1, 2, 3,
+    ]
       .map((i) => {
         const c = arena.hand[i];
         if (!c) return `empty${i}`;
@@ -605,16 +884,18 @@ export class UiManager {
 
     if (handSig !== this.lastHandSignature) {
       this.lastHandSignature = handSig;
-      this.renderHandCards(arena.hand, p.flux, snapshot.selectedSlot);
+      this.renderHandCards(run, arena.hand, p.flux, snapshot.selectedSlot);
     }
   }
 
   private renderHandCards(
+    run: RunState,
     hand: readonly CardInstance[],
     flux: number,
     selectedSlot: number | null,
   ): void {
-    if (!this.hudRefs) return;
+    if (!this.hudRefs || !run.arena) return;
+    const p = run.arena.player;
     const html = [0, 1, 2, 3]
       .map((slot) => {
         const card = hand[slot];
@@ -625,8 +906,32 @@ export class UiManager {
         const stats = getCardStats(def, card.upgraded);
         const affordable = flux >= stats.cost;
         const elem = ELEMENT_META[def.element];
-        const statLabel = getCardSummaryStat(stats);
         const desc = getCardDescription(def, card.upgraded);
+
+        let statLabel = getCardSummaryStat(stats);
+        let boosted = false;
+        let cascadeTip = "";
+        if (stats.baseDamage > 0) {
+          const preview = evaluateDamageCascade(def, stats.baseDamage, run.relics, {
+            comboCount: p.comboCount,
+            playerHpRatio: p.hp / Math.max(1, p.maxHp),
+            playerAegis: p.aegis,
+            metaDamageBonusPct: run.metaDamageBonusPct,
+            doubleRelicMult: run.arena?.dailyModifierId === "glass_prism",
+            skipCritRoll: true,
+          });
+          if (preview.total > stats.baseDamage) {
+            boosted = true;
+          }
+          statLabel =
+            stats.projectileCount > 1
+              ? `${preview.total}×${stats.projectileCount}`
+              : `${preview.total} DMG`;
+          if (preview.steps.length > 0) {
+            cascadeTip = `Base ${stats.baseDamage} → ${preview.steps.map((s) => s.valueText).join(" → ")} = ${preview.total}`;
+          }
+        }
+        const reactionHint = getCardReactionHint(def.element, stats.statusApplied);
         const classes = [
           "card-tile",
           card.upgraded ? "upgraded" : "",
@@ -645,6 +950,10 @@ export class UiManager {
             style="--card-accent:${escapeHtml(def.color)}"
             aria-label="Slot ${slot + 1}: ${escapeHtml(def.name)}${card.upgraded ? "+" : ""}, Cost ${stats.cost} Flux, ${escapeHtml(desc)}"
           >
+            <div class="card-hover-tip" role="tooltip">
+              ${cascadeTip ? `<div class="cht-cascade">${escapeHtml(cascadeTip)}</div>` : ""}
+              ${reactionHint ? `<div class="cht-hint">${escapeHtml(reactionHint)}</div>` : ""}
+            </div>
             <div class="card-head">
               <span class="card-hotkey">${slot + 1}</span>
               <span class="card-name">${escapeHtml(def.name)}${card.upgraded ? "+" : ""}</span>
@@ -653,7 +962,7 @@ export class UiManager {
             <div class="card-desc">${escapeHtml(desc)}</div>
             <div class="card-foot">
               <span class="card-elem-tag" style="color:${elem.color}">${elem.symbol} ${elem.label}</span>
-              <span class="card-stat-chip">${escapeHtml(statLabel)}</span>
+              <span class="card-stat-chip${boosted ? " boosted" : ""}">${escapeHtml(statLabel)}</span>
             </div>
           </button>
         `;
@@ -667,7 +976,7 @@ export class UiManager {
     const r = snapshot.run;
     switch (snapshot.screen) {
       case "title":
-        return `title:${snapshot.save.selectedAspect}:${snapshot.save.selectedAscension}:${snapshot.save.chronodust}:${snapshot.controlsOpen}:${snapshot.daily?.date ?? ""}:${snapshot.daily?.modifierName ?? ""}:${snapshot.backend}`;
+        return `title:${snapshot.save.selectedAspect}:${snapshot.save.selectedAscension}:${snapshot.save.chronodust}:${snapshot.save.tutorialCompleted}:${snapshot.save.totalRuns}:${snapshot.controlsOpen}:${snapshot.daily?.date ?? ""}:${snapshot.daily?.modifierName ?? ""}:${snapshot.backend}`;
       case "sanctum":
         return `sanctum:${snapshot.save.chronodust}:${snapshot.save.selectedAspect}:${snapshot.save.selectedAscension}:${snapshot.save.unlockedAspects.join(",")}:${JSON.stringify(snapshot.save.upgrades)}:${snapshot.save.callsign}:${snapshot.exportedSaveCode.length}`;
       case "map":
@@ -696,8 +1005,30 @@ export class UiManager {
   }
 
   private computeModalKey(snapshot: UiSnapshot): string {
+    if (snapshot.codexOpen) {
+      return `codex:${snapshot.codexTab}:${snapshot.codexElementFilter}:${snapshot.codexRelicFilter}:${snapshot.codexShowUpgraded}`;
+    }
+    if (snapshot.settingsOpen) {
+      return `settings:${JSON.stringify(snapshot.save.settings)}`;
+    }
+    if (snapshot.deckView) {
+      const r = snapshot.run;
+      const count = r
+        ? snapshot.deckView === "deck"
+          ? r.deck.length
+          : snapshot.deckView === "draw"
+            ? (r.arena?.drawPile.length ?? 0)
+            : snapshot.deckView === "discard"
+              ? (r.arena?.discardPile.length ?? 0)
+              : (r.arena?.exhaustPile.length ?? 0)
+        : 0;
+      return `deck:${snapshot.deckView}:${count}`;
+    }
     if (snapshot.leaderboardOpen) {
       return `lb:${snapshot.leaderboardMode}:${snapshot.leaderboardLoading}:${snapshot.leaderboardError ?? ""}:${snapshot.leaderboardEntries.length}`;
+    }
+    if (snapshot.run?.mode === "tutorial" && snapshot.run.tutorial?.completed) {
+      return `tutdone:${snapshot.tutorialBonusGranted}:${snapshot.run.reactionsTriggered}:${snapshot.run.maxHit}`;
     }
     if (snapshot.paused) {
       return `pause:${snapshot.muted}`;
@@ -748,6 +1079,32 @@ export class UiManager {
   }
 
   private renderModal(snapshot: UiSnapshot): void {
+    if (snapshot.codexOpen) {
+      this.modalContainer.innerHTML = renderCodexModalHtml(
+        snapshot.codexTab,
+        snapshot.codexElementFilter,
+        snapshot.codexRelicFilter,
+        snapshot.codexShowUpgraded,
+      );
+      return;
+    }
+    if (snapshot.settingsOpen) {
+      this.modalContainer.innerHTML = renderSettingsModalHtml(snapshot.save.settings);
+      return;
+    }
+    if (snapshot.deckView && snapshot.run) {
+      const r = snapshot.run;
+      const cards =
+        snapshot.deckView === "deck"
+          ? r.deck
+          : snapshot.deckView === "draw"
+            ? (r.arena?.drawPile ?? [])
+            : snapshot.deckView === "discard"
+              ? (r.arena?.discardPile ?? [])
+              : (r.arena?.exhaustPile ?? []);
+      this.modalContainer.innerHTML = renderDeckModalHtml(snapshot.deckView, cards);
+      return;
+    }
     if (snapshot.leaderboardOpen) {
       this.modalContainer.innerHTML = renderLeaderboardModalHtml(
         snapshot.leaderboardMode,
@@ -755,6 +1112,14 @@ export class UiManager {
         snapshot.leaderboardError,
         snapshot.leaderboardEntries,
         snapshot.leaderboardDate,
+      );
+      return;
+    }
+    if (snapshot.run?.mode === "tutorial" && snapshot.run.tutorial?.completed) {
+      this.modalContainer.innerHTML = renderTutorialCompleteModalHtml(
+        snapshot.tutorialBonusGranted,
+        snapshot.run.reactionsTriggered,
+        snapshot.run.maxHit,
       );
       return;
     }

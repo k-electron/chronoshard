@@ -1,1 +1,5 @@
-export { PixiRenderer } from "./PixiRenderer";
+export {
+  PixiRenderer,
+  type PreviewCardSpec,
+  type VisualOptions,
+} from "./PixiRenderer";

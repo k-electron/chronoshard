@@ -11,6 +11,7 @@ import { createRelicInstance, rollRelicDefId, rollRelicRarity } from "./content/
 import { generateAllActMaps, getNodeById, getSelectableNodeIds } from "./mapGen";
 import { computeRelicAffixTotals } from "./relicEngine";
 import { type SeededRng, createRng, deriveSeed, getDailySeed, hashSeed, pickOne } from "./rng";
+import { notifyTutorialRelicReorder, stepTutorialRun } from "./tutorial";
 import type {
   AspectId,
   CardInstance,
@@ -152,6 +153,7 @@ export function createRun(options: CreateRunOptions = {}): RunState {
     bossesSlain: 0,
     maxCombo: 0,
     maxHit: 0,
+    reactionsTriggered: 0,
     pendingEvents: [],
     lastEventResult: null,
     causeOfEnd: "",
@@ -311,6 +313,10 @@ export function selectMapNode(run: RunState, nodeId: string): boolean {
  * clear/defeat transitions cleanly.
  */
 export function stepRun(run: RunState, input: InputState, realDt: number): void {
+  if (run.mode === "tutorial") {
+    stepTutorialRun(run, input, realDt);
+    return;
+  }
   if (run.screen !== "combat" || !run.arena) return;
 
   run.durationMs += Math.round(Math.max(0, Math.min(0.05, realDt)) * 1000);
@@ -318,6 +324,7 @@ export function stepRun(run: RunState, input: InputState, realDt: number): void 
 
   // Sync player HP & combat stats back to outer run state
   run.hp = run.arena.player.hp;
+  run.reactionsTriggered = Math.max(run.reactionsTriggered, run.arena.reactionsTriggered);
   if (run.arena.maxComboInArena > run.maxCombo) run.maxCombo = run.arena.maxComboInArena;
   if (run.arena.maxHitInArena > run.maxHit) run.maxHit = run.arena.maxHitInArena;
 
@@ -574,6 +581,7 @@ export function reorderRelic(run: RunState, fromIndex: number, toIndex: number):
   const [moved] = run.relics.splice(fromIndex, 1);
   if (!moved) return false;
   run.relics.splice(toIndex, 0, moved);
+  notifyTutorialRelicReorder(run);
   return true;
 }
 
@@ -603,7 +611,7 @@ export function computeRunSummary(run: RunState): RunSummary {
   const chronodustEarned = awardChronodust(run);
   return {
     seed: run.seed,
-    mode: run.mode,
+    mode: run.mode === "daily" ? "daily" : "standard",
     dailyDate: run.dailyDate,
     aspect: run.aspect,
     ascension: run.ascension,

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_SETTINGS,
   SAVE_VERSION,
   type StorageLike,
+  TUTORIAL_COMPLETION_DUST,
+  completeTutorial,
   createDefaultSave,
   exportSaveCode,
   getUpgradeCost,
@@ -14,6 +17,7 @@ import {
   selectAscension,
   selectAspect,
   unlockAspect,
+  updateSettings,
 } from "../../src/sim/save";
 
 function createMemoryStorage(): StorageLike {
@@ -115,5 +119,36 @@ describe("Sanctum Save System", () => {
     expect(save.bestScore).toBe(4200);
     expect(selectAscension(save, 1)).toBe(true);
     expect(selectAscension(save, 2)).toBe(false);
+  });
+
+  it("handles idempotent tutorial completion reward and settings migration/updates", () => {
+    const save = migrateSave({ callsign: "Legacy", chronodust: 10 });
+    expect(save.tutorialCompleted).toBe(false);
+    expect(save.settings).toEqual(DEFAULT_SETTINGS);
+
+    expect(completeTutorial(save)).toBe(true);
+    expect(save.tutorialCompleted).toBe(true);
+    expect(save.chronodust).toBe(10 + TUTORIAL_COMPLETION_DUST);
+
+    // Repeating tutorial does NOT grant duplicate Chronodust
+    expect(completeTutorial(save)).toBe(false);
+    expect(save.chronodust).toBe(10 + TUTORIAL_COMPLETION_DUST);
+
+    updateSettings(save, {
+      musicVolume: 0.25,
+      screenShake: 0,
+      reduceFlashes: true,
+      highContrastTelegraphs: true,
+    });
+    expect(save.settings.musicVolume).toBe(0.25);
+    expect(save.settings.screenShake).toBe(0);
+    expect(save.settings.reduceFlashes).toBe(true);
+    expect(save.settings.highContrastTelegraphs).toBe(true);
+
+    const code = exportSaveCode(save);
+    const reimported = importSaveCode(code);
+    expect(reimported.tutorialCompleted).toBe(true);
+    expect(reimported.settings.reduceFlashes).toBe(true);
+    expect(reimported.settings.highContrastTelegraphs).toBe(true);
   });
 });

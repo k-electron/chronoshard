@@ -284,7 +284,11 @@ describe("Arena Simulation", () => {
     expect(arena.hazards.some((h) => h.kind === "beam_trace")).toBe(true);
     expect(arena.hazards.some((h) => h.kind === "mine")).toBe(true);
     expect(enemy.hp).toBeLessThan(500);
-    expect(enemy.statuses.fracture).toBeGreaterThan(0);
+    // Fracture was either active or consumed by a Meltdown elemental reaction from Pyro hit
+    expect(
+      enemy.statuses.fracture > 0 ||
+        arena.events.some((e) => e.type === "reaction" && e.reaction === "meltdown"),
+    ).toBe(true);
     expect(enemy.statuses.scorch).toBeGreaterThan(0);
   });
 

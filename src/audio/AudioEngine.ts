@@ -1,7 +1,15 @@
-import { TIME_SCALE_SLOW, type VfxEvent } from "../sim/types";
+import { type ReactionKind, TIME_SCALE_SLOW, type VfxEvent } from "../sim/types";
 
 const MIN_FILTER_HZ = 900;
 const MAX_FILTER_HZ = 18000;
+
+export type MusicMode = "title" | "map" | "combat" | "boss" | "tutorial";
+
+// D-minor / F-Lydian crystalline arpeggio palette (Hz)
+const ARP_TITLE = [293.66, 349.23, 440.0, 523.25, 440.0, 349.23, 329.63, 261.63];
+const ARP_COMBAT = [293.66, 440.0, 349.23, 523.25, 587.33, 523.25, 440.0, 329.63];
+const ARP_BOSS = [293.66, 311.13, 440.0, 587.33, 466.16, 440.0, 311.13, 233.08];
+const BASS_ROOTS = [73.42, 73.42, 58.27, 65.41]; // D2, D2, Bb1, C2
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -11,9 +19,11 @@ export class AudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
+  private musicGain: GainNode | null = null;
   private ambientGain: GainNode | null = null;
   private uiGain: GainNode | null = null;
-  private lowpassFilter: BiquadFilterNode | null = null;
+  private sfxLowpass: BiquadFilterNode | null = null;
+  private musicLowpass: BiquadFilterNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private ambientOscA: OscillatorNode | null = null;
   private ambientOscB: OscillatorNode | null = null;
@@ -21,9 +31,18 @@ export class AudioEngine {
   private noiseBuffer: AudioBuffer | null = null;
 
   private muted = false;
-  private volume = 0.72;
+  private masterVolume = 0.72;
+  private musicVolume = 0.55;
+  private sfxVolume = 0.85;
   private timeScale = TIME_SCALE_SLOW;
+  private musicMode: MusicMode = "title";
+  private musicCombo = 0;
   private destroyed = false;
+
+  // Lookahead music scheduler state
+  private musicTimer: number | null = null;
+  private nextStepTime = 0;
+  private stepIndex = 0;
 
   // Cooldown timestamps (in ms via performance.now) to prevent audio spam
   private lastHitAt = 0;
@@ -47,6 +66,7 @@ export class AudioEngine {
           // Ignore autoplay rejection cleanly
         });
       }
+      this.startSequencer();
     } catch {
       // Gracefully no-op in restricted/headless environments
       this.ctx = null;
@@ -63,31 +83,43 @@ export class AudioEngine {
     compressor.connect(ctx.destination);
 
     const masterGain = ctx.createGain();
-    masterGain.gain.value = this.muted ? 0 : this.volume * this.volume;
+    masterGain.gain.value = this.muted ? 0 : this.masterVolume * this.masterVolume;
     masterGain.connect(compressor);
 
-    const lowpassFilter = ctx.createBiquadFilter();
-    lowpassFilter.type = "lowpass";
-    lowpassFilter.frequency.value = this.targetFilterFreq(this.timeScale);
-    lowpassFilter.Q.value = 0.9;
-    lowpassFilter.connect(masterGain);
+    const sfxLowpass = ctx.createBiquadFilter();
+    sfxLowpass.type = "lowpass";
+    sfxLowpass.frequency.value = this.targetFilterFreq(this.timeScale);
+    sfxLowpass.Q.value = 0.9;
+    sfxLowpass.connect(masterGain);
+
+    const musicLowpass = ctx.createBiquadFilter();
+    musicLowpass.type = "lowpass";
+    musicLowpass.frequency.value = 1400;
+    musicLowpass.Q.value = 0.7;
+    musicLowpass.connect(masterGain);
 
     const sfxGain = ctx.createGain();
-    sfxGain.gain.value = 0.85;
-    sfxGain.connect(lowpassFilter);
+    sfxGain.gain.value = this.sfxVolume * this.sfxVolume;
+    sfxGain.connect(sfxLowpass);
+
+    const musicGain = ctx.createGain();
+    musicGain.gain.value = this.musicVolume * this.musicVolume * 0.42;
+    musicGain.connect(musicLowpass);
 
     const ambientGain = ctx.createGain();
-    ambientGain.gain.value = 0.085;
-    ambientGain.connect(lowpassFilter);
+    ambientGain.gain.value = 0.095;
+    ambientGain.connect(musicGain);
 
     const uiGain = ctx.createGain();
-    uiGain.gain.value = 0.55;
+    uiGain.gain.value = 0.55 * this.sfxVolume * this.sfxVolume;
     uiGain.connect(masterGain);
 
     this.compressor = compressor;
     this.masterGain = masterGain;
-    this.lowpassFilter = lowpassFilter;
+    this.sfxLowpass = sfxLowpass;
+    this.musicLowpass = musicLowpass;
     this.sfxGain = sfxGain;
+    this.musicGain = musicGain;
     this.ambientGain = ambientGain;
     this.uiGain = uiGain;
 
@@ -104,25 +136,25 @@ export class AudioEngine {
     // Subtle crystalline obsidian drone (detuned dual-sine + warm sub)
     const oscA = ctx.createOscillator();
     oscA.type = "sine";
-    oscA.frequency.value = 110;
+    oscA.frequency.value = 146.83; // D3
     const gainA = ctx.createGain();
-    gainA.gain.value = 0.35;
+    gainA.gain.value = 0.3;
     oscA.connect(gainA);
     gainA.connect(ambientGain);
 
     const oscB = ctx.createOscillator();
     oscB.type = "triangle";
-    oscB.frequency.value = 165.4;
+    oscB.frequency.value = 220.0; // A3
     const gainB = ctx.createGain();
-    gainB.gain.value = 0.2;
+    gainB.gain.value = 0.16;
     oscB.connect(gainB);
     gainB.connect(ambientGain);
 
     const oscSub = ctx.createOscillator();
     oscSub.type = "sine";
-    oscSub.frequency.value = 55;
+    oscSub.frequency.value = 73.42; // D2
     const gainSub = ctx.createGain();
-    gainSub.gain.value = 0.45;
+    gainSub.gain.value = 0.42;
     oscSub.connect(gainSub);
     gainSub.connect(ambientGain);
 
@@ -135,29 +167,148 @@ export class AudioEngine {
     this.ambientOscSub = oscSub;
   }
 
+  private startSequencer(): void {
+    if (this.musicTimer !== null || this.destroyed || !this.ctx) return;
+    this.nextStepTime = this.ctx.currentTime + 0.08;
+    this.musicTimer = window.setInterval(() => {
+      this.scheduleMusic();
+    }, 90);
+  }
+
+  private scheduleMusic(): void {
+    if (
+      this.destroyed ||
+      this.muted ||
+      this.musicVolume <= 0.001 ||
+      !this.ctx ||
+      this.ctx.state !== "running" ||
+      !this.musicGain
+    ) {
+      if (this.ctx) this.nextStepTime = this.ctx.currentTime + 0.1;
+      return;
+    }
+
+    const lookahead = 0.18;
+    const active = this.timeScale > 0.3;
+    const stepDur = this.musicMode === "boss" ? 0.21 : this.musicMode === "combat" ? 0.25 : 0.36;
+
+    while (this.nextStepTime < this.ctx.currentTime + lookahead) {
+      const idx = this.stepIndex;
+      const bar = Math.floor(idx / 8) % BASS_ROOTS.length;
+      const arp =
+        this.musicMode === "boss" ? ARP_BOSS : this.musicMode === "combat" ? ARP_COMBAT : ARP_TITLE;
+
+      // Arpeggio density responds to time flow & combo
+      const playArp =
+        this.musicMode === "title" || this.musicMode === "map"
+          ? idx % 2 === 0
+          : active || idx % 2 === 0;
+      if (playArp) {
+        const note = arp[idx % arp.length] ?? 293.66;
+        const vol = active ? 0.14 : 0.075;
+        this.playToneAt(
+          note,
+          note * 1.003,
+          stepDur * 0.85,
+          vol,
+          this.musicMode === "boss" ? "sawtooth" : "triangle",
+          this.musicGain,
+          this.nextStepTime,
+        );
+      }
+
+      // Soft clockwork tick in slow-mo tactical mode
+      if (
+        !active &&
+        (this.musicMode === "combat" || this.musicMode === "tutorial") &&
+        idx % 2 === 0
+      ) {
+        this.playToneAt(1240, 820, 0.032, 0.045, "sine", this.musicGain, this.nextStepTime);
+      }
+
+      // Warm sub-bass pulse on beats 0 and 4 (stronger during active combat / boss)
+      if (
+        idx % 4 === 0 &&
+        (this.musicMode === "combat" || this.musicMode === "boss" || idx % 8 === 0)
+      ) {
+        const root = BASS_ROOTS[bar] ?? 73.42;
+        const bassVol = this.musicMode === "boss" ? 0.24 : active ? 0.18 : 0.11;
+        this.playToneAt(
+          root,
+          root * 0.99,
+          stepDur * 2.2,
+          bassVol,
+          "sine",
+          this.musicGain,
+          this.nextStepTime,
+        );
+      }
+
+      // High crystalline harmony note on high combo streaks
+      if (this.musicCombo >= 4 && idx % 4 === 2 && active) {
+        const shimmer = (arp[(idx + 2) % arp.length] ?? 440) * 2;
+        this.playToneAt(
+          shimmer,
+          shimmer,
+          stepDur * 0.7,
+          0.055,
+          "sine",
+          this.musicGain,
+          this.nextStepTime,
+        );
+      }
+
+      this.nextStepTime += stepDur;
+      this.stepIndex = (this.stepIndex + 1) % 64;
+    }
+  }
+
   private targetFilterFreq(scale: number): number {
     const t = clamp((scale - TIME_SCALE_SLOW) / (1.0 - TIME_SCALE_SLOW), 0, 1);
     // Exponential feel between ~900Hz in slow-mo and ~18000Hz at full speed
     return MIN_FILTER_HZ * (MAX_FILTER_HZ / MIN_FILTER_HZ) ** t;
   }
 
+  setMusicContext(mode: MusicMode, combo = 0): void {
+    this.musicMode = mode;
+    this.musicCombo = Math.max(0, combo);
+    this.updateMusicFilter();
+  }
+
+  private updateMusicFilter(): void {
+    if (!this.ctx || !this.musicLowpass) return;
+    const base =
+      this.musicMode === "boss"
+        ? 3600
+        : this.musicMode === "combat"
+          ? 2400
+          : this.musicMode === "tutorial"
+            ? 1900
+            : 1100;
+    const flowBoost = clamp((this.timeScale - TIME_SCALE_SLOW) / 0.95, 0, 1);
+    const comboBoost = Math.min(1, this.musicCombo / 8) * 1400;
+    const target = 620 + (base - 620) * (0.35 + flowBoost * 0.65) + comboBoost;
+    this.musicLowpass.frequency.setTargetAtTime(target, this.ctx.currentTime, 0.14);
+  }
+
   setTimeScale(timeScale: number): void {
     this.timeScale = clamp(timeScale, 0.01, 1.5);
-    if (!this.ctx || !this.lowpassFilter) return;
+    if (!this.ctx || !this.sfxLowpass) return;
     const now = this.ctx.currentTime;
     const targetHz = this.targetFilterFreq(this.timeScale);
-    this.lowpassFilter.frequency.setTargetAtTime(targetHz, now, 0.08);
+    this.sfxLowpass.frequency.setTargetAtTime(targetHz, now, 0.08);
+    this.updateMusicFilter();
 
     // Subtle pitch shift of crystalline ambient drone between slow-mo and kinetic flow
     const pitchMult = 0.88 + 0.16 * clamp((this.timeScale - TIME_SCALE_SLOW) / 0.95, 0, 1);
-    this.ambientOscA?.frequency.setTargetAtTime(110 * pitchMult, now, 0.14);
-    this.ambientOscB?.frequency.setTargetAtTime(165.4 * pitchMult, now, 0.14);
-    this.ambientOscSub?.frequency.setTargetAtTime(55 * pitchMult, now, 0.14);
+    this.ambientOscA?.frequency.setTargetAtTime(146.83 * pitchMult, now, 0.14);
+    this.ambientOscB?.frequency.setTargetAtTime(220.0 * pitchMult, now, 0.14);
+    this.ambientOscSub?.frequency.setTargetAtTime(73.42 * pitchMult, now, 0.14);
   }
 
   setMuted(muted: boolean): void {
     this.muted = muted;
-    this.applyMasterGain();
+    this.applyBusGains();
   }
 
   isMuted(): boolean {
@@ -166,20 +317,31 @@ export class AudioEngine {
 
   toggleMute(): boolean {
     this.muted = !this.muted;
-    this.applyMasterGain();
+    this.applyBusGains();
     return this.muted;
   }
 
   setVolume(volume: number): void {
-    this.volume = clamp(volume, 0, 1);
-    this.applyMasterGain();
+    this.masterVolume = clamp(volume, 0, 1);
+    this.applyBusGains();
   }
 
-  private applyMasterGain(): void {
+  setVolumes(master: number, music: number, sfx: number): void {
+    this.masterVolume = clamp(master, 0, 1);
+    this.musicVolume = clamp(music, 0, 1);
+    this.sfxVolume = clamp(sfx, 0, 1);
+    this.applyBusGains();
+  }
+
+  private applyBusGains(): void {
     if (!this.ctx || !this.masterGain) return;
-    // Perceptual squared slider curve, true silence when muted
-    const target = this.muted ? 0 : this.volume * this.volume;
-    this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.02);
+    const now = this.ctx.currentTime;
+    // Perceptual squared slider curve, true silence when muted or 0
+    const masterTarget = this.muted ? 0 : this.masterVolume * this.masterVolume;
+    this.masterGain.gain.setTargetAtTime(masterTarget, now, 0.02);
+    this.musicGain?.gain.setTargetAtTime(this.musicVolume * this.musicVolume * 0.42, now, 0.03);
+    this.sfxGain?.gain.setTargetAtTime(this.sfxVolume * this.sfxVolume, now, 0.03);
+    this.uiGain?.gain.setTargetAtTime(0.55 * this.sfxVolume * this.sfxVolume, now, 0.03);
   }
 
   playEvents(events: readonly VfxEvent[]): void {
@@ -192,7 +354,11 @@ export class AudioEngine {
 
       switch (ev.type) {
         case "cardCast":
-          this.playCardCast(ev.element);
+          if (ev.cardDefId === "cycle_hand") {
+            this.playCardCycle();
+          } else {
+            this.playCardCast(ev.element);
+          }
           break;
         case "hit":
           if (nowMs - this.lastHitAt >= 32) {
@@ -214,6 +380,12 @@ export class AudioEngine {
           break;
         case "cascade":
           this.playCascade(ev.breakdown.steps.length, ev.breakdown.crit);
+          break;
+        case "reaction":
+          this.playReaction(ev.reaction);
+          break;
+        case "tutorialStep":
+          this.playTutorialStep(ev.completed);
           break;
         case "telegraphFire":
           this.playTelegraphFire();
@@ -243,6 +415,32 @@ export class AudioEngine {
     }
   }
 
+  private playToneAt(
+    freqStart: number,
+    freqEnd: number,
+    duration: number,
+    gainPeak: number,
+    type: OscillatorType,
+    bus: GainNode | null,
+    t0: number,
+  ): void {
+    if (!this.ctx || !bus) return;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(20, freqStart), t0);
+    if (freqEnd !== freqStart) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), t0 + duration);
+    }
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(gainPeak, t0 + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+    osc.connect(g);
+    g.connect(bus);
+    osc.start(t0);
+    osc.stop(t0 + duration + 0.02);
+  }
+
   private playTone(
     freqStart: number,
     freqEnd: number,
@@ -253,21 +451,15 @@ export class AudioEngine {
     delay = 0,
   ): void {
     if (!this.ctx || !bus) return;
-    const t0 = this.ctx.currentTime + delay;
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(Math.max(20, freqStart), t0);
-    if (freqEnd !== freqStart) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), t0 + duration);
-    }
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(gainPeak, t0 + 0.008);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
-    osc.connect(g);
-    g.connect(bus);
-    osc.start(t0);
-    osc.stop(t0 + duration + 0.02);
+    this.playToneAt(
+      freqStart,
+      freqEnd,
+      duration,
+      gainPeak,
+      type,
+      bus,
+      this.ctx.currentTime + delay,
+    );
   }
 
   private playNoise(
@@ -442,6 +634,43 @@ export class AudioEngine {
     this.playTone(150 / weight, 55, 0.18, 0.1 * Math.min(1, weight), "sine", this.sfxGain);
   }
 
+  private playCardCycle(): void {
+    this.playNoise(0.16, 2600, 900, 0.1, "bandpass", 1.5);
+    this.playTone(440, 659.25, 0.08, 0.09, "triangle", this.sfxGain);
+    this.playTone(587.33, 880, 0.1, 0.08, "sine", this.sfxGain, 0.045);
+  }
+
+  private playReaction(reaction: ReactionKind): void {
+    switch (reaction) {
+      case "shatter":
+        this.playTone(1174.66, 2093, 0.14, 0.15, "triangle", this.sfxGain);
+        this.playNoise(0.18, 4800, 1400, 0.16, "highpass", 1.4);
+        break;
+      case "meltdown":
+        this.playTone(190, 48, 0.34, 0.26, "sawtooth", this.sfxGain);
+        this.playNoise(0.32, 2400, 320, 0.2, "bandpass", 1.0);
+        break;
+      case "thermal_shock":
+        this.playTone(880, 440, 0.12, 0.14, "square", this.sfxGain);
+        this.playTone(1318.5, 1760, 0.16, 0.11, "sine", this.sfxGain, 0.04);
+        break;
+      case "bastion_pulse":
+        this.playTone(261.63, 392, 0.24, 0.18, "triangle", this.sfxGain);
+        this.playTone(523.25, 783.99, 0.28, 0.12, "sine", this.sfxGain, 0.03);
+        break;
+    }
+  }
+
+  private playTutorialStep(completed: boolean): void {
+    if (completed) {
+      this.playTone(523.25, 523.25, 0.16, 0.13, "triangle", this.uiGain, 0);
+      this.playTone(659.25, 659.25, 0.18, 0.13, "triangle", this.uiGain, 0.08);
+      this.playTone(783.99, 1046.5, 0.28, 0.15, "sine", this.uiGain, 0.16);
+    } else {
+      this.playTone(440, 587.33, 0.14, 0.11, "sine", this.uiGain);
+    }
+  }
+
   playUiClick(): void {
     if (this.destroyed || this.muted || !this.ctx || this.ctx.state !== "running") return;
     this.playTone(680, 920, 0.055, 0.14, "triangle", this.uiGain);
@@ -464,6 +693,10 @@ export class AudioEngine {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    if (this.musicTimer !== null) {
+      window.clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
     try {
       this.ambientOscA?.stop();
       this.ambientOscB?.stop();
@@ -476,9 +709,11 @@ export class AudioEngine {
     this.ambientOscSub = null;
     this.masterGain?.disconnect();
     this.sfxGain?.disconnect();
+    this.musicGain?.disconnect();
     this.ambientGain?.disconnect();
     this.uiGain?.disconnect();
-    this.lowpassFilter?.disconnect();
+    this.sfxLowpass?.disconnect();
+    this.musicLowpass?.disconnect();
     this.compressor?.disconnect();
     this.noiseBuffer = null;
 

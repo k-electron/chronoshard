@@ -17,6 +17,8 @@ export interface InputControllerOptions {
   readonly isPaused: () => boolean;
   readonly onPauseToggle: () => void;
   readonly onMuteToggle: () => void;
+  readonly onCodexToggle?: () => void;
+  readonly onDeckToggle?: () => void;
   readonly onFirstInput?: () => void;
   readonly onSelectSlotChange?: (slot: number | null) => void;
   readonly screenToWorld: (clientX: number, clientY: number) => { x: number; y: number };
@@ -37,6 +39,7 @@ export class InputController {
   private pointerClientY = window.innerHeight * 0.5;
 
   private dashPending: BufferedPress | null = null;
+  private cyclePending: BufferedPress | null = null;
   private castQueue: BufferedCastPress[] = [];
   private firePending: BufferedPress | null = null;
   private selectedSlot: number | null = null;
@@ -87,8 +90,15 @@ export class InputController {
   public clearAll(): void {
     this.heldKeys.clear();
     this.dashPending = null;
+    this.cyclePending = null;
     this.castQueue = [];
     this.firePending = null;
+  }
+
+  public queueCycleHand(): void {
+    if (!this.opts.isCombatActive() || this.opts.isPaused()) return;
+    this.cyclePending = { at: performance.now(), seen: false };
+    this.opts.onFirstInput?.();
   }
 
   public setSelectedSlot(slot: number | null): void {
@@ -128,6 +138,7 @@ export class InputController {
         dashPressed: false,
         castSlot: null,
         firePressed: false,
+        cyclePressed: false,
       };
     }
 
@@ -150,6 +161,14 @@ export class InputController {
         dashPressed = true;
       }
       this.dashPending = null;
+    }
+
+    let cyclePressed = false;
+    if (this.cyclePending) {
+      if (!this.cyclePending.seen || now - this.cyclePending.at <= STALE_INPUT_MS) {
+        cyclePressed = true;
+      }
+      this.cyclePending = null;
     }
 
     let castSlot: number | null = null;
@@ -186,6 +205,7 @@ export class InputController {
       dashPressed,
       castSlot,
       firePressed,
+      cyclePressed,
     };
   }
 
@@ -233,6 +253,19 @@ export class InputController {
       return;
     }
 
+    if (e.code === "KeyC") {
+      this.opts.onCodexToggle?.();
+      return;
+    }
+
+    if (e.code === "Tab") {
+      if (combat || paused) {
+        e.preventDefault();
+        this.opts.onDeckToggle?.();
+      }
+      return;
+    }
+
     if (e.code === "Escape" || e.code === "KeyP") {
       if (combat || paused) {
         e.preventDefault();
@@ -242,6 +275,11 @@ export class InputController {
     }
 
     if (!combat || paused) return;
+
+    if (e.code === "KeyR") {
+      this.queueCycleHand();
+      return;
+    }
 
     if (e.code === "Space" || e.code === "ShiftLeft" || e.code === "ShiftRight") {
       this.dashPending = { at: performance.now(), seen: false };
