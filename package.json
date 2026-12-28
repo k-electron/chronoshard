@@ -1,0 +1,39 @@
+{
+  "name": "chronoshard",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "types": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "check": "pnpm lint && pnpm typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "playtest": "node .agents/skills/web-game-playtest/scripts/playtest.mjs",
+    "d1:migrate:local": "wrangler d1 migrations apply chronoshard-db --local",
+    "deploy": "pnpm build && wrangler deploy"
+  },
+  "dependencies": {
+    "hono": "^4.7.0",
+    "pixi.js": "^8.10.0"
+  },
+  "devDependencies": {
+    "@ast-grep/cli": "^0.36.0",
+    "@biomejs/biome": "^1.9.4",
+    "@cloudflare/vite-plugin": "^1.0.0",
+    "@playwright/test": "^1.50.0",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.0",
+    "wrangler": "^4.0.0"
+  }
+}

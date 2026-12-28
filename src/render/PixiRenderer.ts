@@ -1,0 +1,1994 @@
+import { Application, Container, Graphics, Text } from "pixi.js";
+import {
+  ARENA_HEIGHT,
+  ARENA_WIDTH,
+  type ArenaState,
+  type CascadeStep,
+  type Hazard,
+  type Pickup,
+  type Pillar,
+  type Projectile,
+  TIME_SCALE_SLOW,
+  type VfxEvent,
+} from "../sim/types";
+import {
+  PALETTE,
+  clamp,
+  expSmooth,
+  getElementColor,
+  lerp,
+  lerpColor,
+  parseHexColor,
+} from "./color";
+import { drawEnemyEntity } from "./enemyDraw";
+
+interface Particle {
+  active: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  life: number;
+  maxLife: number;
+  color: number;
+  shape: "diamond" | "circle" | "spark";
+  angle: number;
+  spin: number;
+}
+
+interface Shockwave {
+  active: boolean;
+  x: number;
+  y: number;
+  maxRadius: number;
+  life: number;
+  maxLife: number;
+  color: number;
+  width: number;
+}
+
+interface Afterimage {
+  active: boolean;
+  x: number;
+  y: number;
+  angle: number;
+  life: number;
+  maxLife: number;
+  color: number;
+}
+
+interface LightningArc {
+  active: boolean;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  life: number;
+  maxLife: number;
+  color: number;
+  seed: number;
+}
+
+interface SpeedStreak {
+  active: boolean;
+  angle: number;
+  innerR: number;
+  length: number;
+  life: number;
+  maxLife: number;
+  color: number;
+}
+
+interface FloatingTextItem {
+  active: boolean;
+  node: Text;
+  x: number;
+  y: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  baseScale: number;
+}
+
+interface QueuedCallout {
+  delay: number;
+  x: number;
+  y: number;
+  text: string;
+  color: number;
+  size: number;
+  vy: number;
+  maxLife: number;
+  bold: boolean;
+}
+
+interface AmbientShard {
+  xNorm: number;
+  yNorm: number;
+  size: number;
+  speedX: number;
+  speedY: number;
+  angle: number;
+  spin: number;
+  depth: number;
+  color: number;
+  alpha: number;
+}
+
+interface DustMote {
+  xNorm: number;
+  yNorm: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  phase: number;
+  isAmber: boolean;
+}
+
+const MAX_PARTICLES = 180;
+const MAX_SHOCKWAVES = 24;
+const MAX_AFTERIMAGES = 16;
+const MAX_ARCS = 16;
+const MAX_STREAKS = 28;
+const MAX_FLOATING_TEXTS = 44;
+const MAX_CALLOUT_QUEUE = 24;
+
+const SLOT_COLORS = [
+  PALETTE.cyanBright,
+  PALETTE.amberBright,
+  PALETTE.violetBright,
+  PALETTE.emeraldBright,
+];
+
+function drawHex(cx: number, cy: number, r: number, angle = 0): number[] {
+  const pts: number[] = [];
+  for (let i = 0; i < 6; i += 1) {
+    const a = angle + (i / 6) * Math.PI * 2;
+    pts.push(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+  }
+  return pts;
+}
+
+function drawDiamond(g: Graphics, cx: number, cy: number, r: number, angle = 0): void {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  const pts = [
+    cx + c * r,
+    cy + s * r,
+    cx - s * (r * 0.62),
+    cy + c * (r * 0.62),
+    cx - c * r,
+    cy - s * r,
+    cx + s * (r * 0.62),
+    cy - c * (r * 0.62),
+  ];
+  g.poly(pts, true);
+}
+
+export class PixiRenderer {
+  private app: Application | null = null;
+  private backend = "none";
+  private destroyed = false;
+
+  // Container hierarchy
+  private bgLayer = new Container();
+  private worldRoot = new Container();
+  private arenaLayer = new Container();
+  private telegraphLayer = new Container();
+  private shadowLayer = new Container();
+  private entityLayer = new Container();
+  private vfxLayer = new Container();
+  private floatingTextLayer = new Container();
+  private hudOverlayLayer = new Container();
+
+  // Reusable Graphics nodes
+  private bgGfx = new Graphics();
+  private arenaStaticGfx = new Graphics();
+  private arenaAnimGfx = new Graphics();
+  private telegraphGfx = new Graphics();
+  private shadowGfx = new Graphics();
+  private pillarGfx = new Graphics();
+  private pickupGfx = new Graphics();
+  private enemyGfx = new Graphics();
+  private enemyHpGfx = new Graphics();
+  private playerGfx = new Graphics();
+  private projGfx = new Graphics();
+  private vfxGfx = new Graphics();
+  private overlayGfx = new Graphics();
+  private reticleGfx = new Graphics();
+
+  // Cached static arena state
+  private arenaStaticAct = -1;
+  private arenaStaticBuilt = false;
+
+  // Viewport fit transform
+  private fitScale = 1;
+  private fitOffsetX = 0;
+  private fitOffsetY = 0;
+  private viewWidth = 1280;
+  private viewHeight = 720;
+
+  // Camera & Juice state (decayed in real time)
+  private trauma = 0;
+  private shakeClock = 0;
+  private flashAlpha = 0;
+  private flashColor: number = PALETTE.white;
+  private snapPulseAmber = 0;
+  private snapPulseCyan = 0;
+  private smoothTimeScale = TIME_SCALE_SLOW;
+  private afterimageSpawnAccum = 0;
+  private parallaxX = 0;
+  private parallaxY = 0;
+
+  // Pools
+  private particles: Particle[] = [];
+  private shockwaves: Shockwave[] = [];
+  private afterimages: Afterimage[] = [];
+  private arcs: LightningArc[] = [];
+  private streaks: SpeedStreak[] = [];
+  private floatingTexts: FloatingTextItem[] = [];
+  private calloutQueue: QueuedCallout[] = [];
+  private ambientShards: AmbientShard[] = [];
+  private dustMotes: DustMote[] = [];
+
+  private rngState = 0x51a7c3d1;
+
+  constructor() {
+    this.initPools();
+  }
+
+  private nextRand(): number {
+    let x = this.rngState;
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    this.rngState = x >>> 0;
+    return this.rngState / 0xffffffff;
+  }
+
+  private initPools(): void {
+    for (let i = 0; i < MAX_PARTICLES; i += 1) {
+      this.particles.push({
+        active: false,
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        size: 3,
+        life: 0,
+        maxLife: 0.4,
+        color: PALETTE.cyanBright,
+        shape: "diamond",
+        angle: 0,
+        spin: 0,
+      });
+    }
+    for (let i = 0; i < MAX_SHOCKWAVES; i += 1) {
+      this.shockwaves.push({
+        active: false,
+        x: 0,
+        y: 0,
+        maxRadius: 60,
+        life: 0,
+        maxLife: 0.35,
+        color: PALETTE.cyanBright,
+        width: 3,
+      });
+    }
+    for (let i = 0; i < MAX_AFTERIMAGES; i += 1) {
+      this.afterimages.push({
+        active: false,
+        x: 0,
+        y: 0,
+        angle: 0,
+        life: 0,
+        maxLife: 0.28,
+        color: PALETTE.cyanBright,
+      });
+    }
+    for (let i = 0; i < MAX_ARCS; i += 1) {
+      this.arcs.push({
+        active: false,
+        x1: 0,
+        y1: 0,
+        x2: 0,
+        y2: 0,
+        life: 0,
+        maxLife: 0.2,
+        color: PALETTE.cyanBright,
+        seed: 0,
+      });
+    }
+    for (let i = 0; i < MAX_STREAKS; i += 1) {
+      this.streaks.push({
+        active: false,
+        angle: 0,
+        innerR: 0.45,
+        length: 0.25,
+        life: 0,
+        maxLife: 0.28,
+        color: PALETTE.amberBright,
+      });
+    }
+    for (let i = 0; i < 28; i += 1) {
+      const isAmber = i % 3 === 0;
+      this.ambientShards.push({
+        xNorm: this.nextRand(),
+        yNorm: this.nextRand(),
+        size: 6 + this.nextRand() * 20,
+        speedX: (this.nextRand() - 0.5) * 0.018,
+        speedY: -0.008 - this.nextRand() * 0.014,
+        angle: this.nextRand() * Math.PI * 2,
+        spin: (this.nextRand() - 0.5) * 0.6,
+        depth: 0.35 + this.nextRand() * 0.65,
+        color: isAmber
+          ? PALETTE.amberCore
+          : i % 2 === 0
+            ? PALETTE.cyanCore
+            : PALETTE.borderGlowCyan,
+        alpha: 0.08 + this.nextRand() * 0.14,
+      });
+    }
+    for (let i = 0; i < 42; i += 1) {
+      this.dustMotes.push({
+        xNorm: this.nextRand(),
+        yNorm: this.nextRand(),
+        vx: (this.nextRand() - 0.5) * 0.015,
+        vy: -0.005 - this.nextRand() * 0.016,
+        radius: 1 + this.nextRand() * 2.2,
+        phase: this.nextRand() * Math.PI * 2,
+        isAmber: i % 4 === 0,
+      });
+    }
+  }
+
+  async init(container: HTMLElement): Promise<{ backend: string }> {
+    const resolution = Math.min(window.devicePixelRatio || 1, 2);
+    const commonOpts = {
+      antialias: true,
+      autoDensity: true,
+      resolution,
+      resizeTo: container,
+      backgroundColor: PALETTE.obsidianDeep,
+    } as const;
+
+    let app: Application | null = null;
+
+    // Try WebGPU first, gracefully fallback to WebGL2 on failure (e.g. headless Linux / SwiftShader)
+    try {
+      const candidate = new Application();
+      await candidate.init({ ...commonOpts, preference: "webgpu" });
+      app = candidate;
+    } catch {
+      const fallback = new Application();
+      await fallback.init({ ...commonOpts, preference: "webgl" });
+      app = fallback;
+    }
+
+    this.app = app;
+    this.backend = app.renderer.name;
+    this.destroyed = false;
+
+    const canvas = app.canvas;
+    canvas.style.display = "block";
+    canvas.style.width = "100%";
+    canvas.style.height = "100%";
+    container.appendChild(canvas);
+
+    this.buildDisplayList(app);
+    this.updateViewportTransform();
+
+    return { backend: this.backend };
+  }
+
+  private buildDisplayList(app: Application): void {
+    this.bgLayer.addChild(this.bgGfx);
+
+    this.arenaLayer.addChild(this.arenaStaticGfx, this.arenaAnimGfx);
+    this.telegraphLayer.addChild(this.telegraphGfx);
+    this.shadowLayer.addChild(this.shadowGfx);
+    this.entityLayer.addChild(
+      this.pillarGfx,
+      this.pickupGfx,
+      this.enemyGfx,
+      this.enemyHpGfx,
+      this.playerGfx,
+      this.projGfx,
+    );
+    this.vfxLayer.addChild(this.vfxGfx);
+
+    // Build floating text pool lazily here once app exists
+    this.floatingTexts = [];
+    for (let i = 0; i < MAX_FLOATING_TEXTS; i += 1) {
+      const node = new Text({
+        text: "",
+        style: {
+          fontFamily: "'Space Grotesk', 'JetBrains Mono', system-ui, sans-serif",
+          fontSize: 18,
+          fontWeight: "700",
+          fill: PALETTE.white,
+          stroke: { color: PALETTE.obsidianDeep, width: 3.5, join: "round" },
+        },
+      });
+      node.anchor.set(0.5);
+      node.visible = false;
+      this.floatingTextLayer.addChild(node);
+      this.floatingTexts.push({
+        active: false,
+        node,
+        x: 0,
+        y: 0,
+        vy: -42,
+        life: 0,
+        maxLife: 0.7,
+        baseScale: 1,
+      });
+    }
+
+    this.worldRoot.addChild(
+      this.arenaLayer,
+      this.telegraphLayer,
+      this.shadowLayer,
+      this.entityLayer,
+      this.vfxLayer,
+      this.floatingTextLayer,
+    );
+
+    this.hudOverlayLayer.addChild(this.overlayGfx, this.reticleGfx);
+
+    app.stage.addChild(this.bgLayer, this.worldRoot, this.hudOverlayLayer);
+  }
+
+  getCanvas(): HTMLCanvasElement {
+    if (!this.app) {
+      throw new Error("PixiRenderer not initialized");
+    }
+    return this.app.canvas;
+  }
+
+  getBackend(): string {
+    return this.backend;
+  }
+
+  private updateViewportTransform(): void {
+    if (!this.app) return;
+    const w = Math.max(1, this.app.screen.width);
+    const h = Math.max(1, this.app.screen.height);
+    this.viewWidth = w;
+    this.viewHeight = h;
+
+    // Leave subtle breathing margin around the framed obsidian slab (extra bottom space for hand cards)
+    const padX = Math.min(48, w * 0.04);
+    const padTop = Math.min(72, h * 0.085);
+    const padBottom = Math.min(132, h * 0.175);
+    const availW = Math.max(100, w - padX * 2);
+    const availH = Math.max(100, h - padTop - padBottom);
+
+    this.fitScale = Math.min(availW / ARENA_WIDTH, availH / ARENA_HEIGHT);
+    this.fitOffsetX = (w - ARENA_WIDTH * this.fitScale) * 0.5;
+    this.fitOffsetY = padTop + (availH - ARENA_HEIGHT * this.fitScale) * 0.5;
+  }
+
+  screenToWorld(clientX: number, clientY: number): { x: number; y: number } {
+    if (!this.app) {
+      return { x: ARENA_WIDTH * 0.5, y: ARENA_HEIGHT * 0.5 };
+    }
+    this.updateViewportTransform();
+    const rect = this.app.canvas.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const wx = (sx - this.fitOffsetX) / Math.max(0.0001, this.fitScale);
+    const wy = (sy - this.fitOffsetY) / Math.max(0.0001, this.fitScale);
+    return {
+      x: clamp(wx, 0, ARENA_WIDTH),
+      y: clamp(wy, 0, ARENA_HEIGHT),
+    };
+  }
+
+  private worldToScreen(wx: number, wy: number): { x: number; y: number } {
+    return {
+      x: this.fitOffsetX + wx * this.fitScale,
+      y: this.fitOffsetY + wy * this.fitScale,
+    };
+  }
+
+  consumeEvents(events: readonly VfxEvent[]): void {
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i];
+      if (!ev) continue;
+
+      switch (ev.type) {
+        case "hit": {
+          const col = ev.crit ? PALETTE.amberBright : getElementColor(ev.element);
+          this.spawnParticleBurst(
+            ev.x,
+            ev.y,
+            ev.crit ? 12 : 6,
+            col,
+            ev.crit ? 260 : 170,
+            "diamond",
+          );
+          if (ev.crit) {
+            this.addTrauma(0.24);
+            this.spawnShockwave(ev.x, ev.y, 44, PALETTE.amberBright, 2.6, 0.25);
+            this.triggerFlash(PALETTE.amberBright, 0.08);
+          } else {
+            this.addTrauma(0.06);
+          }
+          const dmgText = `${Math.round(ev.damage)}${ev.crit ? "!" : ""}`;
+          this.spawnFloatingText(
+            ev.x + (this.nextRand() - 0.5) * 20,
+            ev.y - 18,
+            dmgText,
+            ev.crit ? PALETTE.amberBright : col,
+            ev.crit ? 24 : 16,
+            ev.crit ? 0.72 : 0.52,
+            ev.crit ? -68 : -48,
+          );
+          break;
+        }
+
+        case "kill": {
+          const burst = ev.isBoss ? 48 : ev.isElite ? 28 : 18;
+          const color = ev.isBoss
+            ? PALETTE.amberBright
+            : ev.isElite
+              ? PALETTE.gold
+              : PALETTE.crimsonBright;
+          this.spawnParticleBurst(ev.x, ev.y, burst, color, ev.isBoss ? 360 : 250, "diamond");
+          this.spawnParticleBurst(
+            ev.x,
+            ev.y,
+            Math.floor(burst * 0.5),
+            PALETTE.cyanBright,
+            190,
+            "spark",
+          );
+          this.spawnShockwave(
+            ev.x,
+            ev.y,
+            ev.isBoss ? 190 : ev.isElite ? 96 : 64,
+            color,
+            ev.isBoss ? 4.5 : 3,
+            0.42,
+          );
+          this.addTrauma(ev.isBoss ? 0.92 : ev.isElite ? 0.52 : 0.28);
+          if (ev.isBoss) {
+            this.triggerFlash(PALETTE.amberBright, 0.22);
+          } else if (ev.isElite) {
+            this.triggerFlash(PALETTE.gold, 0.12);
+          }
+          break;
+        }
+
+        case "dash": {
+          this.spawnAfterimage(ev.x, ev.y, Math.atan2(ev.dirY, ev.dirX), PALETTE.cyanBright);
+          this.spawnParticleBurst(ev.x, ev.y, 10, PALETTE.cyanBright, 160, "spark");
+          this.addTrauma(0.12);
+          break;
+        }
+
+        case "graze": {
+          this.spawnLightningArc(
+            ev.x,
+            ev.y,
+            ev.x + (this.nextRand() - 0.5) * 44,
+            ev.y + (this.nextRand() - 0.5) * 44,
+            PALETTE.cyanBright,
+          );
+          this.spawnParticleBurst(ev.x, ev.y, 6, PALETTE.cyanBright, 140, "spark");
+          this.spawnShockwave(ev.x, ev.y, 34, PALETTE.cyanBright, 2, 0.22);
+          this.spawnFloatingText(
+            ev.x,
+            ev.y - 24,
+            `GRAZE +${Math.round(ev.fluxGained)}`,
+            PALETTE.cyanBright,
+            13,
+            0.55,
+            -55,
+          );
+          this.addTrauma(0.08);
+          break;
+        }
+
+        case "cardCast": {
+          const col = getElementColor(ev.element);
+          this.spawnShockwave(ev.x, ev.y, 52, col, 2.5, 0.26);
+          this.spawnParticleBurst(ev.x, ev.y, 9, col, 180, "diamond");
+          this.addTrauma(0.14);
+          break;
+        }
+
+        case "cascade": {
+          this.queueCascadeCallouts(
+            ev.x,
+            ev.y,
+            ev.breakdown.steps,
+            ev.breakdown.total,
+            ev.breakdown.crit,
+          );
+          break;
+        }
+
+        case "telegraphFire": {
+          this.spawnShockwave(
+            ev.x,
+            ev.y,
+            Math.min(80, ev.radius * 0.65),
+            PALETTE.crimsonCore,
+            2.2,
+            0.24,
+          );
+          break;
+        }
+
+        case "bossPhase": {
+          this.spawnShockwave(ev.x, ev.y, 240, PALETTE.amberBright, 5.5, 0.6);
+          this.spawnShockwave(ev.x, ev.y, 175, PALETTE.violetCore, 3.5, 0.52);
+          this.spawnParticleBurst(ev.x, ev.y, 38, PALETTE.amberBright, 320, "diamond");
+          this.spawnFloatingText(
+            ev.x,
+            ev.y - 58,
+            `PHASE ${ev.phase}`,
+            PALETTE.amberBright,
+            28,
+            1.15,
+            -36,
+          );
+          this.addTrauma(0.85);
+          this.triggerFlash(PALETTE.amberBright, 0.2);
+          break;
+        }
+
+        case "timeSnap": {
+          if (ev.toActive) {
+            this.snapPulseAmber = 1.0;
+            this.spawnSpeedStreaks(PALETTE.amberBright, 16);
+          } else {
+            this.snapPulseCyan = 0.75;
+          }
+          break;
+        }
+
+        case "pickup": {
+          const col =
+            ev.kind === "repair_mote"
+              ? PALETTE.emeraldBright
+              : ev.kind === "gold_coin"
+                ? PALETTE.gold
+                : PALETTE.cyanBright;
+          this.spawnParticleBurst(ev.x, ev.y, 6, col, 110, "diamond");
+          if (ev.kind === "repair_mote") {
+            this.spawnFloatingText(ev.x, ev.y - 16, `+${ev.value} HP`, col, 14, 0.65, -44);
+          } else if (ev.kind === "gold_coin") {
+            this.spawnFloatingText(ev.x, ev.y - 16, `+${ev.value}g`, col, 14, 0.6, -42);
+          }
+          break;
+        }
+
+        case "playerHurt": {
+          const blockedOnly = ev.damage <= 0 && ev.blocked > 0;
+          const col = blockedOnly ? PALETTE.cyanBright : PALETTE.crimsonCore;
+          this.spawnShockwave(ev.x, ev.y, blockedOnly ? 48 : 74, col, 3.2, 0.3);
+          this.spawnParticleBurst(ev.x, ev.y, blockedOnly ? 10 : 18, col, 220, "spark");
+          this.addTrauma(blockedOnly ? 0.24 : 0.62);
+          this.triggerFlash(col, blockedOnly ? 0.1 : 0.22);
+          if (blockedOnly) {
+            this.spawnFloatingText(
+              ev.x,
+              ev.y - 26,
+              `BLOCK ${Math.round(ev.blocked)}`,
+              col,
+              14,
+              0.6,
+              -46,
+            );
+          } else {
+            this.spawnFloatingText(
+              ev.x,
+              ev.y - 26,
+              `-${Math.round(ev.damage)}`,
+              PALETTE.crimsonBright,
+              18,
+              0.65,
+              -52,
+            );
+          }
+          break;
+        }
+
+        case "levelClear": {
+          this.spawnSpeedStreaks(PALETTE.cyanBright, 18);
+          this.triggerFlash(PALETTE.cyanBright, 0.12);
+          this.spawnFloatingText(
+            ARENA_WIDTH * 0.5,
+            ARENA_HEIGHT * 0.38,
+            ev.arenaCleared ? "SECTOR CLEARED" : `WAVE ${ev.wave}/${ev.maxWaves} CLEARED`,
+            ev.arenaCleared ? PALETTE.amberBright : PALETTE.cyanBright,
+            30,
+            1.35,
+            -22,
+          );
+          break;
+        }
+
+        case "shockwave": {
+          this.spawnShockwave(
+            ev.x,
+            ev.y,
+            ev.radius,
+            parseHexColor(ev.color, getElementColor(ev.element)),
+            3.2,
+            0.34,
+          );
+          this.addTrauma(clamp(ev.radius / 260, 0.1, 0.38));
+          break;
+        }
+      }
+    }
+  }
+
+  private queueCascadeCallouts(
+    x: number,
+    y: number,
+    steps: CascadeStep[],
+    total: number,
+    crit: boolean,
+  ): void {
+    // Keep visual cascade snappy & readable: up to 4 steps + TOTAL
+    const visibleSteps = steps.length > 4 ? steps.slice(steps.length - 4) : steps;
+    const baseDelay = 0.06;
+    for (let i = 0; i < visibleSteps.length; i += 1) {
+      if (this.calloutQueue.length >= MAX_CALLOUT_QUEUE) break;
+      const s = visibleSteps[i];
+      if (!s) continue;
+      const color =
+        s.kind === "xMult"
+          ? PALETTE.violetBright
+          : s.kind === "addMult"
+            ? PALETTE.amberBright
+            : s.kind === "bonus"
+              ? PALETTE.emeraldBright
+              : PALETTE.cyanBright;
+      this.calloutQueue.push({
+        delay: i * baseDelay,
+        x: x + (i % 2 === 0 ? -18 : 18),
+        y: y - 34 - i * 16,
+        text: s.valueText,
+        color,
+        size: s.kind === "xMult" ? 19 : 15,
+        vy: -36,
+        maxLife: 0.72,
+        bold: true,
+      });
+    }
+    if (this.calloutQueue.length < MAX_CALLOUT_QUEUE && steps.length > 0) {
+      this.calloutQueue.push({
+        delay: visibleSteps.length * baseDelay + 0.04,
+        x,
+        y: y - 42 - visibleSteps.length * 14,
+        text: `${Math.round(total)}${crit ? "★" : ""}`,
+        color: crit ? PALETTE.amberBright : PALETTE.white,
+        size: crit ? 25 : 21,
+        vy: -44,
+        maxLife: 0.85,
+        bold: true,
+      });
+    }
+  }
+
+  private addTrauma(amount: number): void {
+    this.trauma = clamp(this.trauma + Math.max(0, amount), 0, 1);
+  }
+
+  private triggerFlash(color: number, alpha: number): void {
+    this.flashColor = color;
+    this.flashAlpha = Math.max(this.flashAlpha, Math.min(0.26, alpha));
+  }
+
+  private spawnParticleBurst(
+    x: number,
+    y: number,
+    count: number,
+    color: number,
+    speed: number,
+    shape: Particle["shape"],
+  ): void {
+    let spawned = 0;
+    for (let i = 0; i < this.particles.length && spawned < count; i += 1) {
+      const p = this.particles[i];
+      if (!p || p.active) continue;
+      const a = this.nextRand() * Math.PI * 2;
+      const mag = speed * (0.35 + this.nextRand() * 0.75);
+      p.active = true;
+      p.x = x;
+      p.y = y;
+      p.vx = Math.cos(a) * mag;
+      p.vy = Math.sin(a) * mag;
+      p.size = 2.6 + this.nextRand() * 4.2;
+      p.maxLife = 0.24 + this.nextRand() * 0.34;
+      p.life = p.maxLife;
+      p.color = color;
+      p.shape = shape;
+      p.angle = a;
+      p.spin = (this.nextRand() - 0.5) * 9;
+      spawned += 1;
+    }
+  }
+
+  private spawnShockwave(
+    x: number,
+    y: number,
+    maxRadius: number,
+    color: number,
+    width: number,
+    maxLife: number,
+  ): void {
+    for (let i = 0; i < this.shockwaves.length; i += 1) {
+      const sw = this.shockwaves[i];
+      if (!sw || sw.active) continue;
+      sw.active = true;
+      sw.x = x;
+      sw.y = y;
+      sw.maxRadius = maxRadius;
+      sw.life = maxLife;
+      sw.maxLife = maxLife;
+      sw.color = color;
+      sw.width = width;
+      return;
+    }
+  }
+
+  private spawnAfterimage(x: number, y: number, angle: number, color: number): void {
+    for (let i = 0; i < this.afterimages.length; i += 1) {
+      const a = this.afterimages[i];
+      if (!a || a.active) continue;
+      a.active = true;
+      a.x = x;
+      a.y = y;
+      a.angle = angle;
+      a.life = 0.28;
+      a.maxLife = 0.28;
+      a.color = color;
+      return;
+    }
+  }
+
+  private spawnLightningArc(x1: number, y1: number, x2: number, y2: number, color: number): void {
+    for (let i = 0; i < this.arcs.length; i += 1) {
+      const arc = this.arcs[i];
+      if (!arc || arc.active) continue;
+      arc.active = true;
+      arc.x1 = x1;
+      arc.y1 = y1;
+      arc.x2 = x2;
+      arc.y2 = y2;
+      arc.life = 0.22;
+      arc.maxLife = 0.22;
+      arc.color = color;
+      arc.seed = this.nextRand() * 100;
+      return;
+    }
+  }
+
+  private spawnSpeedStreaks(color: number, count: number): void {
+    let spawned = 0;
+    for (let i = 0; i < this.streaks.length && spawned < count; i += 1) {
+      const st = this.streaks[i];
+      if (!st || st.active) continue;
+      st.active = true;
+      st.angle = this.nextRand() * Math.PI * 2;
+      st.innerR = 0.34 + this.nextRand() * 0.14;
+      st.length = 0.16 + this.nextRand() * 0.22;
+      st.maxLife = 0.22 + this.nextRand() * 0.14;
+      st.life = st.maxLife;
+      st.color = color;
+      spawned += 1;
+    }
+  }
+
+  private spawnFloatingText(
+    x: number,
+    y: number,
+    text: string,
+    color: number,
+    fontSize: number,
+    maxLife: number,
+    vy: number,
+  ): void {
+    for (let i = 0; i < this.floatingTexts.length; i += 1) {
+      const ft = this.floatingTexts[i];
+      if (!ft || ft.active) continue;
+      ft.active = true;
+      ft.x = x;
+      ft.y = y;
+      ft.vy = vy;
+      ft.life = maxLife;
+      ft.maxLife = maxLife;
+      ft.baseScale = fontSize / 18;
+      ft.node.text = text;
+      ft.node.style.fill = color;
+      ft.node.alpha = 1;
+      ft.node.position.set(x, y);
+      ft.node.scale.set(ft.baseScale * 1.3);
+      ft.node.visible = true;
+      return;
+    }
+  }
+
+  renderArena(
+    arena: ArenaState | null,
+    realDt: number,
+    aimWorldX: number,
+    aimWorldY: number,
+    selectedSlot: number | null,
+    ambientTime: number,
+  ): void {
+    if (this.destroyed || !this.app) return;
+
+    const dt = clamp(realDt, 0, 0.05);
+    this.updateViewportTransform();
+
+    // Update smooth pointer parallax for ambient backdrop
+    const targetPx = clamp((aimWorldX / ARENA_WIDTH - 0.5) * 2, -1, 1);
+    const targetPy = clamp((aimWorldY / ARENA_HEIGHT - 0.5) * 2, -1, 1);
+    this.parallaxX = expSmooth(this.parallaxX, targetPx, 5, dt);
+    this.parallaxY = expSmooth(this.parallaxY, targetPy, 5, dt);
+
+    // Decay trauma shake, flashes, and time-snap pulses on real time
+    this.trauma = Math.max(0, this.trauma - 1.45 * dt);
+    this.shakeClock += dt * 36;
+    this.flashAlpha = Math.max(0, this.flashAlpha - 1.15 * dt);
+    this.snapPulseAmber = Math.max(0, this.snapPulseAmber - 2.2 * dt);
+    this.snapPulseCyan = Math.max(0, this.snapPulseCyan - 1.6 * dt);
+
+    const targetScale = arena ? arena.timeScale : TIME_SCALE_SLOW;
+    this.smoothTimeScale = expSmooth(this.smoothTimeScale, targetScale, 11, dt);
+
+    // Always draw lush atmospheric obsidian & prism backdrop
+    this.drawBackdrop(ambientTime, dt, arena === null);
+
+    if (!arena) {
+      // Null arena: show live ambient Obsidian Glass & Amber-Cyan Prism preview
+      this.worldRoot.visible = false;
+      this.reticleGfx.clear();
+      this.drawTitlePrismPreview(ambientTime);
+      this.drawOverlay(dt, ambientTime, false, null, 0, 0, null);
+      this.app.render();
+      return;
+    }
+
+    this.worldRoot.visible = true;
+
+    // Apply fit transform + trauma shake offset to worldRoot ONLY (never mutating entities or reticle!)
+    const shake = this.trauma * this.trauma;
+    const shakeX = shake * 12 * Math.sin(this.shakeClock * 1.7);
+    const shakeY = shake * 9 * Math.sin(this.shakeClock * 2.3);
+    const shakeRot = shake * 0.012 * Math.sin(this.shakeClock * 1.1);
+    this.worldRoot.position.set(this.fitOffsetX + shakeX, this.fitOffsetY + shakeY);
+    this.worldRoot.scale.set(this.fitScale);
+    this.worldRoot.rotation = shakeRot;
+
+    // Build/refresh cached static obsidian arena slab if act changed
+    if (!this.arenaStaticBuilt || this.arenaStaticAct !== arena.act) {
+      this.rebuildStaticArena(arena.act);
+      this.arenaStaticBuilt = true;
+      this.arenaStaticAct = arena.act;
+    }
+
+    this.drawArenaAnimatedFrame(arena, ambientTime);
+    this.drawTelegraphsAndHazards(arena, ambientTime);
+    this.drawShadows(arena);
+    this.drawPillars(arena.pillars, ambientTime);
+    this.drawPickups(arena.pickups, ambientTime);
+    this.drawEnemies(arena, ambientTime);
+    this.drawPlayer(arena, dt, aimWorldX, aimWorldY, selectedSlot, ambientTime);
+    this.drawProjectiles(arena.projectiles);
+    this.updateAndDrawVfx(dt, arena.timeScale);
+    this.updateCalloutQueue(dt);
+    this.updateFloatingTexts(dt);
+
+    // Screen-space reactive vignette, suspended dust motes, speed streaks, crisp reticle
+    this.drawOverlay(dt, ambientTime, true, arena, aimWorldX, aimWorldY, selectedSlot);
+
+    this.app.render();
+  }
+
+  private drawBackdrop(time: number, dt: number, isTitle: boolean): void {
+    const g = this.bgGfx;
+    g.clear();
+    const w = this.viewWidth;
+    const h = this.viewHeight;
+
+    // Deep obsidian base gradient approximation using layered radial glows
+    g.rect(0, 0, w, h).fill({ color: PALETTE.obsidianDeep });
+
+    const cx = w * 0.5 + this.parallaxX * 26;
+    const cy = h * 0.48 + this.parallaxY * 18;
+    const maxDim = Math.max(w, h);
+
+    g.circle(cx, cy, maxDim * 0.58).fill({ color: PALETTE.obsidianMid, alpha: 0.72 });
+    g.circle(cx - maxDim * 0.24, cy - maxDim * 0.16, maxDim * 0.36).fill({
+      color: PALETTE.cyanDeep,
+      alpha: isTitle ? 0.13 : 0.08,
+    });
+    g.circle(cx + maxDim * 0.28, cy + maxDim * 0.22, maxDim * 0.34).fill({
+      color: PALETTE.amberDeep,
+      alpha: isTitle ? 0.1 : 0.06,
+    });
+
+    // Subtle perspective grid lines behind arena
+    const spacing = 74;
+    const ox = (((this.parallaxX * -18) % spacing) + spacing) % spacing;
+    const oy = (((this.parallaxY * -14) % spacing) + spacing) % spacing;
+    for (let x = ox - spacing; x < w + spacing; x += spacing) {
+      g.moveTo(x, 0).lineTo(x, h).stroke({ color: PALETTE.borderOuter, width: 1, alpha: 0.16 });
+    }
+    for (let y = oy - spacing; y < h + spacing; y += spacing) {
+      g.moveTo(0, y).lineTo(w, y).stroke({ color: PALETTE.borderOuter, width: 1, alpha: 0.16 });
+    }
+
+    // Drifting ambient crystalline shards
+    const speedMult = isTitle ? 1.0 : lerp(0.18, 1.0, this.smoothTimeScale);
+    for (let i = 0; i < this.ambientShards.length; i += 1) {
+      const s = this.ambientShards[i];
+      if (!s) continue;
+      s.xNorm = (s.xNorm + s.speedX * dt * speedMult + 1) % 1;
+      s.yNorm = (s.yNorm + s.speedY * dt * speedMult + 1) % 1;
+      s.angle += s.spin * dt * speedMult;
+
+      const sx = s.xNorm * w - this.parallaxX * 38 * s.depth;
+      const sy = s.yNorm * h - this.parallaxY * 26 * s.depth;
+      const pulse = 0.78 + 0.22 * Math.sin(time * 1.4 + i);
+      drawDiamond(g, sx, sy, s.size * pulse, s.angle);
+      g.fill({ color: s.color, alpha: s.alpha * (isTitle ? 1.2 : 0.55) }).stroke({
+        color: s.color,
+        width: 1,
+        alpha: s.alpha * 1.4,
+      });
+    }
+  }
+
+  private drawTitlePrismPreview(time: number): void {
+    const g = this.bgGfx;
+    const cx = this.viewWidth * 0.5 + this.parallaxX * 14;
+    const cy = this.viewHeight * 0.5 + this.parallaxY * 10;
+    const r = Math.min(this.viewWidth, this.viewHeight) * 0.28;
+
+    // Outer slow rotating prism ring
+    g.poly(drawHex(cx, cy, r * 1.28, time * 0.08), true).stroke({
+      color: PALETTE.cyanCore,
+      width: 1.6,
+      alpha: 0.28,
+    });
+    g.poly(drawHex(cx, cy, r * 1.05, -time * 0.12), true).stroke({
+      color: PALETTE.amberCore,
+      width: 1.4,
+      alpha: 0.24,
+    });
+    g.circle(cx, cy, r * 0.9).stroke({ color: PALETTE.borderGlowCyan, width: 1, alpha: 0.2 });
+
+    // Orbiting shard nodes around the title prism
+    for (let i = 0; i < 6; i += 1) {
+      const a = time * 0.28 + (i / 6) * Math.PI * 2;
+      const ox = cx + Math.cos(a) * r * 1.05;
+      const oy = cy + Math.sin(a) * r * 1.05;
+      drawDiamond(g, ox, oy, 7 + (i % 2) * 3, a);
+      g.fill({ color: i % 2 === 0 ? PALETTE.cyanBright : PALETTE.amberBright, alpha: 0.65 });
+    }
+
+    // Center translucent faceted obsidian chronoshard
+    const coreR = r * 0.42;
+    drawDiamond(g, cx, cy, coreR, Math.PI * 0.5 + Math.sin(time * 0.7) * 0.08);
+    g.fill({ color: PALETTE.obsidianSurface, alpha: 0.72 }).stroke({
+      color: PALETTE.cyanBright,
+      width: 2.2,
+      alpha: 0.58,
+    });
+    drawDiamond(g, cx, cy, coreR * 0.56, Math.PI * 0.5 - time * 0.22);
+    g.fill({ color: PALETTE.cyanCore, alpha: 0.18 }).stroke({
+      color: PALETTE.amberBright,
+      width: 1.5,
+      alpha: 0.48,
+    });
+  }
+
+  private rebuildStaticArena(act: number): void {
+    const g = this.arenaStaticGfx;
+    g.clear();
+
+    const accent = act === 2 ? PALETTE.amberCore : act >= 3 ? PALETTE.violetCore : PALETTE.cyanCore;
+
+    // Soft outer drop shadow halo around the glass slab
+    g.roundRect(-14, -14, ARENA_WIDTH + 28, ARENA_HEIGHT + 28, 22).fill({
+      color: 0x03050a,
+      alpha: 0.72,
+    });
+    g.roundRect(-5, -5, ARENA_WIDTH + 10, ARENA_HEIGHT + 10, 16).stroke({
+      color: accent,
+      width: 2,
+      alpha: 0.28,
+    });
+
+    // Main obsidian glass arena floor
+    g.roundRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT, 12)
+      .fill({ color: PALETTE.obsidianMid, alpha: 0.94 })
+      .stroke({ color: PALETTE.borderOuter, width: 2.4 });
+
+    // Inner recessed bevel highlight
+    g.roundRect(8, 8, ARENA_WIDTH - 16, ARENA_HEIGHT - 16, 8).stroke({
+      color: PALETTE.white,
+      width: 1,
+      alpha: 0.06,
+    });
+
+    // Subtle crystalline grid lines
+    const step = 55;
+    for (let x = step; x < ARENA_WIDTH; x += step) {
+      g.moveTo(x, 12)
+        .lineTo(x, ARENA_HEIGHT - 12)
+        .stroke({ color: PALETTE.borderOuter, width: 1, alpha: 0.22 });
+    }
+    for (let y = step; y < ARENA_HEIGHT; y += step) {
+      g.moveTo(12, y)
+        .lineTo(ARENA_WIDTH - 12, y)
+        .stroke({ color: PALETTE.borderOuter, width: 1, alpha: 0.22 });
+    }
+
+    // Center geometric prism floor inlay
+    const cx = ARENA_WIDTH * 0.5;
+    const cy = ARENA_HEIGHT * 0.5;
+    g.circle(cx, cy, 180).stroke({ color: accent, width: 1.4, alpha: 0.14 });
+    g.circle(cx, cy, 90).stroke({ color: accent, width: 1, alpha: 0.16 });
+    g.poly(drawHex(cx, cy, 138, 0), true).stroke({
+      color: PALETTE.amberCore,
+      width: 1,
+      alpha: 0.1,
+    });
+    g.moveTo(cx - 210, cy)
+      .lineTo(cx + 210, cy)
+      .stroke({ color: accent, width: 1, alpha: 0.08 });
+    g.moveTo(cx, cy - 165)
+      .lineTo(cx, cy + 165)
+      .stroke({ color: accent, width: 1, alpha: 0.08 });
+  }
+
+  private drawArenaAnimatedFrame(arena: ArenaState, time: number): void {
+    const g = this.arenaAnimGfx;
+    g.clear();
+
+    const slowBlend = clamp(1 - (this.smoothTimeScale - TIME_SCALE_SLOW) / 0.95, 0, 1);
+    const borderCol = lerpColor(PALETTE.amberCore, PALETTE.cyanCore, slowBlend);
+    const pulse = 0.55 + 0.45 * Math.sin(time * (slowBlend > 0.5 ? 2.1 : 5.2));
+
+    // Reactive border rim glow tinted by time-dilation state
+    g.roundRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT, 12).stroke({
+      color: borderCol,
+      width: 2.2,
+      alpha: 0.25 + pulse * 0.22 + this.snapPulseAmber * 0.35,
+    });
+
+    // Pulsing corner prism pylons
+    const corners: readonly [number, number][] = [
+      [18, 18],
+      [ARENA_WIDTH - 18, 18],
+      [ARENA_WIDTH - 18, ARENA_HEIGHT - 18],
+      [18, ARENA_HEIGHT - 18],
+    ];
+    for (let i = 0; i < corners.length; i += 1) {
+      const c = corners[i];
+      if (!c) continue;
+      const [px, py] = c;
+      g.circle(px, py, 14 + pulse * 3).fill({ color: borderCol, alpha: 0.12 });
+      drawDiamond(g, px, py, 8, time * 0.8 + i * 0.5);
+      g.fill({ color: PALETTE.obsidianLight }).stroke({ color: borderCol, width: 2, alpha: 0.85 });
+      g.circle(px, py, 2.8).fill({ color: PALETTE.white, alpha: 0.95 });
+    }
+
+    // Subtle slow-motion rotating chrono dial at center floor
+    if (slowBlend > 0.12) {
+      const cx = ARENA_WIDTH * 0.5;
+      const cy = ARENA_HEIGHT * 0.5;
+      g.poly(drawHex(cx, cy, 182, arena.realElapsed * 0.18), true).stroke({
+        color: PALETTE.cyanBright,
+        width: 1.2,
+        alpha: slowBlend * 0.18,
+      });
+    }
+  }
+
+  private drawTelegraphsAndHazards(arena: ArenaState, time: number): void {
+    const g = this.telegraphGfx;
+    g.clear();
+
+    // Ground Hazards first
+    for (let i = 0; i < arena.hazards.length; i += 1) {
+      const hz = arena.hazards[i];
+      if (!hz) continue;
+      this.drawHazard(g, hz, time);
+    }
+
+    // Active enemy telegraphs with crisp 0→1 fill progression
+    for (let i = 0; i < arena.enemies.length; i += 1) {
+      const enemy = arena.enemies[i];
+      if (!enemy || enemy.aiState !== "telegraph" || enemy.telegraphDuration <= 0) continue;
+
+      const progress = clamp(1 - enemy.telegraphTimer / enemy.telegraphDuration, 0, 1);
+      const imminent = progress > 0.78;
+      const locked = progress > 0.65;
+      const baseWarn = imminent
+        ? PALETTE.white
+        : progress > 0.45
+          ? PALETTE.crimsonCore
+          : PALETTE.amberCore;
+      const pulse = 0.7 + 0.3 * Math.sin(time * (14 + progress * 22));
+
+      switch (enemy.telegraphType) {
+        case "ring": {
+          const tx = enemy.telegraphX;
+          const ty = enemy.telegraphY;
+          const tr = enemy.telegraphRadius;
+          g.circle(tx, ty, tr)
+            .fill({ color: PALETTE.crimsonCore, alpha: 0.08 + progress * 0.16 })
+            .stroke({ color: baseWarn, width: imminent ? 3 : 2, alpha: 0.65 + progress * 0.32 });
+          // Growing inner ring showing exact blast timing
+          g.circle(tx, ty, Math.max(4, tr * progress))
+            .fill({ color: PALETTE.amberCore, alpha: 0.12 + progress * 0.18 })
+            .stroke({
+              color: imminent ? PALETTE.white : PALETTE.amberBright,
+              width: 1.5,
+              alpha: 0.85,
+            });
+          break;
+        }
+
+        case "cone": {
+          const arc = enemy.isBoss ? 1.15 : 0.85;
+          const len = enemy.isBoss ? 250 : 195;
+          const startA = enemy.telegraphAngle - arc * 0.5;
+          const endA = enemy.telegraphAngle + arc * 0.5;
+          // Outer wedge outline
+          g.moveTo(enemy.x, enemy.y)
+            .arc(enemy.x, enemy.y, len, startA, endA)
+            .lineTo(enemy.x, enemy.y)
+            .fill({ color: PALETTE.crimsonCore, alpha: 0.07 + progress * 0.12 })
+            .stroke({ color: baseWarn, width: 2, alpha: 0.55 + progress * 0.35 });
+          // Expanding inner sweep wedge
+          g.moveTo(enemy.x, enemy.y)
+            .arc(enemy.x, enemy.y, len * progress, startA, endA)
+            .lineTo(enemy.x, enemy.y)
+            .fill({ color: PALETTE.amberCore, alpha: 0.14 + progress * 0.18 });
+          break;
+        }
+
+        case "line": {
+          const len = 920;
+          const ex = enemy.x + Math.cos(enemy.telegraphAngle) * len;
+          const ey = enemy.y + Math.sin(enemy.telegraphAngle) * len;
+          const w = locked ? 2.4 + (imminent ? 2 : 0) : 5 - progress * 2.5;
+          g.moveTo(enemy.x, enemy.y)
+            .lineTo(ex, ey)
+            .stroke({
+              color: locked ? PALETTE.crimsonCore : PALETTE.amberCore,
+              width: w + 4,
+              alpha: 0.22 * pulse,
+            });
+          g.moveTo(enemy.x, enemy.y)
+            .lineTo(ex, ey)
+            .stroke({
+              color: imminent
+                ? PALETTE.white
+                : locked
+                  ? PALETTE.crimsonBright
+                  : PALETTE.amberBright,
+              width: Math.max(1.2, w * 0.65),
+              alpha: 0.75 + progress * 0.25,
+            });
+          break;
+        }
+
+        case "charge": {
+          const len = enemy.isBoss ? 310 : 250;
+          const halfW = enemy.radius * 0.95;
+          const c = Math.cos(enemy.telegraphAngle);
+          const s = Math.sin(enemy.telegraphAngle);
+          const nx = -s * halfW;
+          const ny = c * halfW;
+          const tx = enemy.x + c * len;
+          const ty = enemy.y + s * len;
+          const fillTx = enemy.x + c * (len * progress);
+          const fillTy = enemy.y + s * (len * progress);
+
+          g.poly(
+            [
+              enemy.x + nx,
+              enemy.y + ny,
+              tx + nx,
+              ty + ny,
+              tx - nx,
+              ty - ny,
+              enemy.x - nx,
+              enemy.y - ny,
+            ],
+            true,
+          )
+            .fill({ color: PALETTE.crimsonCore, alpha: 0.08 + progress * 0.1 })
+            .stroke({ color: baseWarn, width: locked ? 2.4 : 1.6, alpha: 0.6 + progress * 0.35 });
+
+          g.poly(
+            [
+              enemy.x + nx,
+              enemy.y + ny,
+              fillTx + nx,
+              fillTy + ny,
+              fillTx - nx,
+              fillTy - ny,
+              enemy.x - nx,
+              enemy.y - ny,
+            ],
+            true,
+          ).fill({ color: PALETTE.amberCore, alpha: 0.12 + progress * 0.16 });
+          break;
+        }
+
+        case "orb_burst": {
+          const r = enemy.radius + 14 + (1 - progress) * 18;
+          g.circle(enemy.x, enemy.y, r).stroke({
+            color: baseWarn,
+            width: imminent ? 2.8 : 1.8,
+            alpha: 0.55 + progress * 0.4,
+          });
+          // Directional preview ticks
+          const count = enemy.isBoss ? 8 + (enemy.phase - 1) * 3 : enemy.isElite ? 6 : 3;
+          for (let k = 0; k < count; k += 1) {
+            const a = enemy.isBoss
+              ? enemy.telegraphAngle + (k / count) * Math.PI * 2
+              : enemy.telegraphAngle + (count === 1 ? 0 : (k / (count - 1) - 0.5) * 0.65);
+            const sx = enemy.x + Math.cos(a) * (enemy.radius + 5);
+            const sy = enemy.y + Math.sin(a) * (enemy.radius + 5);
+            const ex = enemy.x + Math.cos(a) * (enemy.radius + 22 + progress * 14);
+            const ey = enemy.y + Math.sin(a) * (enemy.radius + 22 + progress * 14);
+            g.moveTo(sx, sy)
+              .lineTo(ex, ey)
+              .stroke({
+                color: imminent ? PALETTE.white : PALETTE.amberBright,
+                width: 2,
+                alpha: 0.65 + progress * 0.3,
+              });
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  private drawHazard(g: Graphics, hz: Hazard, time: number): void {
+    const col = parseHexColor(hz.color, getElementColor(hz.element));
+    const ratio = hz.maxLife > 0 ? clamp(hz.life / hz.maxLife, 0, 1) : 1;
+    const pulse = 0.78 + 0.22 * Math.sin(time * 9 + hz.x * 0.05);
+
+    switch (hz.kind) {
+      case "beam_trace": {
+        const ex = hz.endX ?? hz.x;
+        const ey = hz.endY ?? hz.y;
+        const w = (hz.radius * 0.9 + 6) * ratio;
+        g.moveTo(hz.x, hz.y)
+          .lineTo(ex, ey)
+          .stroke({
+            color: col,
+            width: Math.max(2, w * 1.4),
+            alpha: 0.38 * ratio,
+          });
+        g.moveTo(hz.x, hz.y)
+          .lineTo(ex, ey)
+          .stroke({
+            color: PALETTE.white,
+            width: Math.max(1.2, w * 0.48),
+            alpha: 0.92 * ratio,
+          });
+        break;
+      }
+
+      case "mortar_zone": {
+        g.circle(hz.x, hz.y, hz.radius * (1.05 - ratio * 0.1))
+          .fill({ color: col, alpha: 0.34 * ratio })
+          .stroke({ color: PALETTE.amberBright, width: 3 * ratio, alpha: 0.88 * ratio });
+        break;
+      }
+
+      case "fire_pool": {
+        g.circle(hz.x, hz.y, hz.radius)
+          .fill({ color: PALETTE.amberCore, alpha: 0.18 * pulse * Math.min(1, ratio * 2) })
+          .stroke({ color: col, width: 1.8, alpha: 0.55 * pulse });
+        break;
+      }
+
+      case "stasis_field": {
+        g.poly(drawHex(hz.x, hz.y, hz.radius, time * 0.35), true)
+          .fill({ color: PALETTE.cyanCore, alpha: 0.14 * pulse })
+          .stroke({ color: PALETTE.cyanBright, width: 1.8, alpha: 0.65 * pulse });
+        break;
+      }
+
+      case "mine": {
+        const armPulse = hz.armed ? 0.65 + 0.35 * Math.sin(time * 16) : 0.35;
+        g.circle(hz.x, hz.y, hz.radius * 0.72).stroke({
+          color: col,
+          width: 1.2,
+          alpha: 0.25 * armPulse,
+        });
+        drawDiamond(g, hz.x, hz.y, 11, time * 2);
+        g.fill({ color: PALETTE.obsidianLight }).stroke({
+          color: hz.armed ? col : PALETTE.slateText,
+          width: 2.2,
+        });
+        g.circle(hz.x, hz.y, 3.8).fill({
+          color: hz.armed ? PALETTE.amberBright : PALETTE.slateText,
+          alpha: 0.95,
+        });
+        break;
+      }
+    }
+  }
+
+  private drawShadows(arena: ArenaState): void {
+    const g = this.shadowGfx;
+    g.clear();
+
+    // Angled soft contact shadows for pillars
+    for (let i = 0; i < arena.pillars.length; i += 1) {
+      const p = arena.pillars[i];
+      if (!p) continue;
+      g.ellipse(p.x + 8, p.y + 10, p.radius * 1.08, p.radius * 0.85).fill({
+        color: 0x02040a,
+        alpha: 0.48,
+      });
+    }
+    // Pickup shadows
+    for (let i = 0; i < arena.pickups.length; i += 1) {
+      const pk = arena.pickups[i];
+      if (!pk) continue;
+      g.ellipse(pk.x + 2, pk.y + 8, 6, 3).fill({ color: 0x02040a, alpha: 0.36 });
+    }
+    // Enemy shadows
+    for (let i = 0; i < arena.enemies.length; i += 1) {
+      const e = arena.enemies[i];
+      if (!e) continue;
+      g.ellipse(e.x + 4, e.y + e.radius * 0.62, e.radius * 0.92, e.radius * 0.48).fill({
+        color: 0x02040a,
+        alpha: 0.44,
+      });
+    }
+    // Player shadow
+    const pl = arena.player;
+    g.ellipse(pl.x + 3, pl.y + pl.radius * 0.66, pl.radius * 0.88, pl.radius * 0.44).fill({
+      color: 0x02040a,
+      alpha: 0.48,
+    });
+  }
+
+  private drawPillars(pillars: Pillar[], time: number): void {
+    const g = this.pillarGfx;
+    g.clear();
+
+    for (let i = 0; i < pillars.length; i += 1) {
+      const p = pillars[i];
+      if (!p) continue;
+      const r = p.radius;
+      // Base octagonal obsidian block
+      g.poly(drawHex(p.x, p.y, r, Math.PI / 6), true)
+        .fill({ color: PALETTE.obsidianLight, alpha: 0.96 })
+        .stroke({ color: PALETTE.borderGlowCyan, width: 1.8, alpha: 0.42 });
+
+      // Elevated beveled top facet shifted slightly upward for subtle isometric height
+      const topY = p.y - Math.min(10, p.height * 0.22);
+      g.poly(drawHex(p.x, topY, r * 0.78, Math.PI / 6), true)
+        .fill({ color: 0x203252, alpha: 0.96 })
+        .stroke({ color: PALETTE.cyanBright, width: 1.2, alpha: 0.36 });
+
+      // Glint facet highlight
+      const pulse = 0.25 + 0.12 * Math.sin(time * 1.8 + i);
+      g.poly(
+        [
+          p.x,
+          topY - r * 0.6,
+          p.x + r * 0.42,
+          topY - r * 0.2,
+          p.x,
+          topY + r * 0.08,
+          p.x - r * 0.42,
+          topY - r * 0.2,
+        ],
+        true,
+      ).fill({ color: PALETTE.cyanBright, alpha: pulse * 0.55 });
+    }
+  }
+
+  private drawPickups(pickups: Pickup[], time: number): void {
+    const g = this.pickupGfx;
+    g.clear();
+
+    for (let i = 0; i < pickups.length; i += 1) {
+      const pk = pickups[i];
+      if (!pk) continue;
+      const bob = Math.sin(time * 5 + i * 1.7) * 2.5;
+      const px = pk.x;
+      const py = pk.y + bob;
+
+      if (pk.kind === "flux_shard") {
+        g.circle(px, py, 10).fill({ color: PALETTE.cyanCore, alpha: 0.2 });
+        drawDiamond(g, px, py, 7, Math.PI * 0.5 + time * 1.5);
+        g.fill({ color: PALETTE.cyanBright }).stroke({ color: PALETTE.white, width: 1.2 });
+      } else if (pk.kind === "repair_mote") {
+        g.circle(px, py, 11).fill({ color: PALETTE.emeraldCore, alpha: 0.24 });
+        g.poly(
+          [
+            px - 2.5,
+            py - 7,
+            px + 2.5,
+            py - 7,
+            px + 2.5,
+            py - 2.5,
+            px + 7,
+            py - 2.5,
+            px + 7,
+            py + 2.5,
+            px + 2.5,
+            py + 2.5,
+            px + 2.5,
+            py + 7,
+            px - 2.5,
+            py + 7,
+            px - 2.5,
+            py + 2.5,
+            px - 7,
+            py + 2.5,
+            px - 7,
+            py - 2.5,
+            px - 2.5,
+            py - 2.5,
+          ],
+          true,
+        )
+          .fill({ color: PALETTE.emeraldBright })
+          .stroke({ color: PALETTE.white, width: 1 });
+      } else {
+        g.circle(px, py, 9).fill({ color: PALETTE.gold, alpha: 0.2 });
+        g.poly(drawHex(px, py, 6.2, time * 2), true)
+          .fill({ color: PALETTE.amberBright })
+          .stroke({ color: PALETTE.amberDeep, width: 1.4 });
+      }
+    }
+  }
+
+  private drawEnemies(arena: ArenaState, time: number): void {
+    const g = this.enemyGfx;
+    const hpG = this.enemyHpGfx;
+    g.clear();
+    hpG.clear();
+
+    for (let i = 0; i < arena.enemies.length; i += 1) {
+      const enemy = arena.enemies[i];
+      if (!enemy) continue;
+      drawEnemyEntity(g, hpG, enemy, time);
+    }
+  }
+
+  private drawPlayer(
+    arena: ArenaState,
+    dt: number,
+    aimWorldX: number,
+    aimWorldY: number,
+    selectedSlot: number | null,
+    time: number,
+  ): void {
+    const g = this.playerGfx;
+    g.clear();
+    const pl = arena.player;
+    const angle = Math.atan2(aimWorldY - pl.y, aimWorldX - pl.x);
+
+    // Spawn translucent dash afterimages while dashing
+    if (pl.dashTimer > 0) {
+      this.afterimageSpawnAccum += dt;
+      if (this.afterimageSpawnAccum >= 0.025) {
+        this.afterimageSpawnAccum = 0;
+        this.spawnAfterimage(pl.x, pl.y, angle, PALETTE.cyanBright);
+      }
+    } else {
+      this.afterimageSpawnAccum = 0.03;
+    }
+
+    // Subtle graze-zone aura ring when slow-mo is active so dodging risk/reward is clear
+    const slowBlend = clamp(1 - (this.smoothTimeScale - TIME_SCALE_SLOW) / 0.95, 0, 1);
+    if (slowBlend > 0.2) {
+      g.circle(pl.x, pl.y, pl.radius + 36).stroke({
+        color: PALETTE.cyanCore,
+        width: 1,
+        alpha: slowBlend * 0.16,
+      });
+    }
+
+    // Combo glow halo
+    if (pl.comboCount > 1) {
+      const glowR = pl.radius + 8 + Math.min(12, pl.comboCount * 1.4);
+      g.circle(pl.x, pl.y, glowR).fill({
+        color: pl.comboCount >= 5 ? PALETTE.amberCore : PALETTE.cyanCore,
+        alpha: 0.12 + 0.06 * Math.sin(time * 8),
+      });
+    }
+
+    // Subtle aim sightline when holding a selected card or in slow-mo
+    const slotColor =
+      selectedSlot !== null
+        ? (SLOT_COLORS[selectedSlot % SLOT_COLORS.length] ?? PALETTE.cyanBright)
+        : PALETTE.cyanBright;
+    if (selectedSlot !== null || slowBlend > 0.45) {
+      const dist = Math.hypot(aimWorldX - pl.x, aimWorldY - pl.y);
+      if (dist > 28) {
+        const lineEnd = Math.min(dist, 260);
+        const ex = pl.x + Math.cos(angle) * lineEnd;
+        const ey = pl.y + Math.sin(angle) * lineEnd;
+        g.moveTo(pl.x + Math.cos(angle) * (pl.radius + 8), pl.y + Math.sin(angle) * (pl.radius + 8))
+          .lineTo(ex, ey)
+          .stroke({
+            color: slotColor,
+            width: selectedSlot !== null ? 1.8 : 1.1,
+            alpha: selectedSlot !== null ? 0.55 : 0.22 * slowBlend,
+          });
+      }
+    }
+
+    // Orbiting micro-shards reflecting current Flux count!
+    const shardCount = Math.min(6, Math.max(0, Math.floor(pl.flux / 20)));
+    for (let i = 0; i < shardCount; i += 1) {
+      const orbitA = time * 2.1 + (i / Math.max(1, shardCount)) * Math.PI * 2;
+      const sx = pl.x + Math.cos(orbitA) * (pl.radius + 14);
+      const sy = pl.y + Math.sin(orbitA) * (pl.radius + 14);
+      drawDiamond(g, sx, sy, 4.2, orbitA + Math.PI * 0.5);
+      g.fill({ color: PALETTE.cyanBright, alpha: 0.92 }).stroke({
+        color: PALETTE.white,
+        width: 0.8,
+      });
+    }
+
+    // Aegis hex barrier ring when aegis > 0
+    if (pl.aegis > 0) {
+      const aegisPulse = 0.72 + 0.28 * Math.sin(time * 6);
+      g.poly(drawHex(pl.x, pl.y, pl.radius + 9, -time * 0.6), true)
+        .fill({ color: PALETTE.emeraldCore, alpha: 0.08 })
+        .stroke({ color: PALETTE.emeraldBright, width: 2.2, alpha: 0.72 * aegisPulse });
+    }
+
+    // Player body: faceted cyan/white diamond shard-weaver with directional visor
+    const blinkSkip = pl.invulnTimer > 0 && Math.floor(time * 24) % 2 === 0;
+    const bodyAlpha = blinkSkip ? 0.55 : 1;
+    const r = pl.radius;
+
+    // Outer wings / obsidian chassis
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    const bodyPts = [
+      pl.x + c * (r * 1.24),
+      pl.y + s * (r * 1.24),
+      pl.x + Math.cos(angle + 2.05) * (r * 0.98),
+      pl.y + Math.sin(angle + 2.05) * (r * 0.98),
+      pl.x - c * (r * 0.58),
+      pl.y - s * (r * 0.58),
+      pl.x + Math.cos(angle - 2.05) * (r * 0.98),
+      pl.y + Math.sin(angle - 2.05) * (r * 0.98),
+    ];
+    g.poly(bodyPts, true)
+      .fill({ color: PALETTE.obsidianLight, alpha: 0.96 * bodyAlpha })
+      .stroke({ color: PALETTE.cyanBright, width: 2.4, alpha: bodyAlpha });
+
+    // Glowing inner crystal core
+    drawDiamond(g, pl.x, pl.y, r * 0.68, angle);
+    g.fill({ color: PALETTE.cyanCore, alpha: 0.94 * bodyAlpha });
+
+    // Bright directional visor
+    const visorX = pl.x + c * (r * 0.56);
+    const visorY = pl.y + s * (r * 0.56);
+    drawDiamond(g, visorX, visorY, r * 0.3, angle);
+    g.fill({ color: PALETTE.white, alpha: bodyAlpha });
+  }
+
+  private drawProjectiles(projectiles: Projectile[]): void {
+    const g = this.projGfx;
+    g.clear();
+
+    for (let i = 0; i < projectiles.length; i += 1) {
+      const p = projectiles[i];
+      if (!p) continue;
+      const speed = Math.hypot(p.vx, p.vy);
+      const dx = speed > 0.01 ? p.vx / speed : 1;
+      const dy = speed > 0.01 ? p.vy / speed : 0;
+      const col = parseHexColor(p.color, p.fromPlayer ? PALETTE.cyanBright : PALETTE.crimsonCore);
+
+      if (p.fromPlayer) {
+        const tailLen = p.isCrit ? 28 : 20;
+        // Luminous directional wake tail
+        g.moveTo(p.x, p.y)
+          .lineTo(p.x - dx * tailLen, p.y - dy * tailLen)
+          .stroke({ color: col, width: p.radius * 1.15, alpha: 0.42 });
+        g.moveTo(p.x, p.y)
+          .lineTo(p.x - dx * tailLen * 0.65, p.y - dy * tailLen * 0.65)
+          .stroke({ color: PALETTE.white, width: Math.max(2, p.radius * 0.45), alpha: 0.85 });
+
+        drawDiamond(g, p.x, p.y, p.radius * (p.isCrit ? 1.38 : 1.15), Math.atan2(dy, dx));
+        g.fill({ color: p.isCrit ? PALETTE.amberBright : col }).stroke({
+          color: PALETTE.white,
+          width: 1.4,
+        });
+      } else {
+        // Enemy bullet: unmistakable dark obsidian rim + vibrant color + crisp white inner dot + wake tail
+        const tailLen = 18;
+        g.moveTo(p.x, p.y)
+          .lineTo(p.x - dx * tailLen, p.y - dy * tailLen)
+          .stroke({ color: col, width: p.radius * 0.9, alpha: 0.35 });
+        g.circle(p.x, p.y, p.radius + 2.2).fill({ color: PALETTE.obsidianDeep, alpha: 0.9 });
+        g.circle(p.x, p.y, p.radius).fill({ color: col, alpha: 0.96 });
+        g.circle(p.x + dx * 1.2, p.y + dy * 1.2, Math.max(2.2, p.radius * 0.42)).fill({
+          color: PALETTE.white,
+          alpha: 0.96,
+        });
+      }
+    }
+  }
+
+  private updateAndDrawVfx(dt: number, timeScale: number): void {
+    const g = this.vfxGfx;
+    g.clear();
+
+    // Afterimages
+    for (let i = 0; i < this.afterimages.length; i += 1) {
+      const a = this.afterimages[i];
+      if (!a || !a.active) continue;
+      a.life -= dt;
+      if (a.life <= 0) {
+        a.active = false;
+        continue;
+      }
+      const k = a.life / a.maxLife;
+      drawDiamond(g, a.x, a.y, 14 + (1 - k) * 4, a.angle);
+      g.fill({ color: a.color, alpha: 0.34 * k }).stroke({
+        color: PALETTE.white,
+        width: 1.2,
+        alpha: 0.25 * k,
+      });
+    }
+
+    // Shockwave rings
+    for (let i = 0; i < this.shockwaves.length; i += 1) {
+      const sw = this.shockwaves[i];
+      if (!sw || !sw.active) continue;
+      sw.life -= dt;
+      if (sw.life <= 0) {
+        sw.active = false;
+        continue;
+      }
+      const t = 1 - sw.life / sw.maxLife;
+      const eased = 1 - (1 - t) * (1 - t) * (1 - t);
+      const r = Math.max(4, sw.maxRadius * eased);
+      g.circle(sw.x, sw.y, r).stroke({
+        color: sw.color,
+        width: Math.max(0.8, sw.width * (1 - t)),
+        alpha: (1 - t) * 0.85,
+      });
+    }
+
+    // Graze lightning arcs
+    for (let i = 0; i < this.arcs.length; i += 1) {
+      const arc = this.arcs[i];
+      if (!arc || !arc.active) continue;
+      arc.life -= dt;
+      if (arc.life <= 0) {
+        arc.active = false;
+        continue;
+      }
+      const k = arc.life / arc.maxLife;
+      const mx = (arc.x1 + arc.x2) * 0.5 + Math.sin(arc.seed + k * 20) * 14;
+      const my = (arc.y1 + arc.y2) * 0.5 + Math.cos(arc.seed + k * 20) * 14;
+      g.moveTo(arc.x1, arc.y1)
+        .lineTo(mx, my)
+        .lineTo(arc.x2, arc.y2)
+        .stroke({ color: arc.color, width: 2.4 * k, alpha: 0.9 * k });
+    }
+
+    // Particles (gentle slowdown feel in slow-mo while still sparkling!)
+    const pDt = dt * lerp(0.45, 1.0, timeScale);
+    for (let i = 0; i < this.particles.length; i += 1) {
+      const p = this.particles[i];
+      if (!p || !p.active) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.active = false;
+        continue;
+      }
+      p.x += p.vx * pDt;
+      p.y += p.vy * pDt;
+      p.vx *= 0.92;
+      p.vy *= 0.92;
+      p.angle += p.spin * pDt;
+      const k = p.life / p.maxLife;
+      const s = p.size * (0.4 + 0.6 * k);
+      if (p.shape === "diamond") {
+        drawDiamond(g, p.x, p.y, s, p.angle);
+        g.fill({ color: p.color, alpha: 0.95 * k });
+      } else if (p.shape === "spark") {
+        const len = s * 2.4;
+        g.moveTo(p.x - Math.cos(p.angle) * len, p.y - Math.sin(p.angle) * len)
+          .lineTo(p.x + Math.cos(p.angle) * len, p.y + Math.sin(p.angle) * len)
+          .stroke({ color: p.color, width: Math.max(1, s * 0.45), alpha: 0.92 * k });
+      } else {
+        g.circle(p.x, p.y, s).fill({ color: p.color, alpha: 0.85 * k });
+      }
+    }
+  }
+
+  private updateCalloutQueue(dt: number): void {
+    for (let i = this.calloutQueue.length - 1; i >= 0; i -= 1) {
+      const q = this.calloutQueue[i];
+      if (!q) continue;
+      q.delay -= dt;
+      if (q.delay <= 0) {
+        this.spawnFloatingText(q.x, q.y, q.text, q.color, q.size, q.maxLife, q.vy);
+        this.calloutQueue.splice(i, 1);
+      }
+    }
+  }
+
+  private updateFloatingTexts(dt: number): void {
+    for (let i = 0; i < this.floatingTexts.length; i += 1) {
+      const ft = this.floatingTexts[i];
+      if (!ft || !ft.active) continue;
+      ft.life -= dt;
+      if (ft.life <= 0) {
+        ft.active = false;
+        ft.node.visible = false;
+        continue;
+      }
+      const progress = 1 - ft.life / ft.maxLife;
+      ft.y += ft.vy * dt * (1 - progress * 0.55);
+      ft.node.position.set(ft.x, ft.y);
+      // Ease-out pop scale overshoot
+      const pop =
+        progress < 0.16 ? lerp(1.38, 1.0, progress / 0.16) : 1.0 - (progress - 0.16) * 0.18;
+      ft.node.scale.set(ft.baseScale * pop);
+      ft.node.alpha = progress > 0.65 ? (1 - progress) / 0.35 : 1;
+    }
+  }
+
+  private drawOverlay(
+    dt: number,
+    time: number,
+    inCombat: boolean,
+    _arena: ArenaState | null,
+    aimWorldX: number,
+    aimWorldY: number,
+    selectedSlot: number | null,
+  ): void {
+    const g = this.overlayGfx;
+    const rg = this.reticleGfx;
+    g.clear();
+    rg.clear();
+
+    const w = this.viewWidth;
+    const h = this.viewHeight;
+    const slowBlend = inCombat
+      ? clamp(1 - (this.smoothTimeScale - TIME_SCALE_SLOW) / 0.95, 0, 1)
+      : 0;
+
+    // Reactive kinetic time-dilation edge vignette (cool cyan slow-mo / warm amber snap)
+    if (inCombat) {
+      const rimThick = Math.min(w, h) * 0.085;
+      const edgeColor =
+        this.snapPulseAmber > 0.05
+          ? lerpColor(PALETTE.cyanCore, PALETTE.amberBright, clamp(this.snapPulseAmber, 0, 1))
+          : PALETTE.cyanCore;
+      const edgeAlpha = slowBlend * 0.14 + this.snapPulseAmber * 0.22 + this.snapPulseCyan * 0.16;
+
+      if (edgeAlpha > 0.01) {
+        g.rect(0, 0, w, rimThick).fill({ color: edgeColor, alpha: edgeAlpha * 0.42 });
+        g.rect(0, h - rimThick, w, rimThick).fill({ color: edgeColor, alpha: edgeAlpha * 0.42 });
+        g.rect(0, 0, rimThick, h).fill({ color: edgeColor, alpha: edgeAlpha * 0.36 });
+        g.rect(w - rimThick, 0, rimThick, h).fill({ color: edgeColor, alpha: edgeAlpha * 0.36 });
+        g.rect(2, 2, w - 4, h - 4).stroke({
+          color: edgeColor,
+          width: 2.4,
+          alpha: Math.min(0.65, edgeAlpha * 2.1),
+        });
+      }
+    }
+
+    // Suspended drifting dust motes (slow & crystalline in 0.05 slow-mo)
+    const moteSpeed = inCombat ? lerp(0.16, 1.15, this.smoothTimeScale) : 0.4;
+    for (let i = 0; i < this.dustMotes.length; i += 1) {
+      const m = this.dustMotes[i];
+      if (!m) continue;
+      m.xNorm = (m.xNorm + m.vx * dt * moteSpeed + 1) % 1;
+      m.yNorm = (m.yNorm + m.vy * dt * moteSpeed + 1) % 1;
+      const twinkle = 0.45 + 0.55 * Math.sin(time * 2.2 + m.phase);
+      const baseAlpha = inCombat ? lerp(0.28, 0.08, this.smoothTimeScale) : 0.18;
+      g.circle(m.xNorm * w, m.yNorm * h, m.radius).fill({
+        color: m.isAmber ? PALETTE.amberBright : PALETTE.cyanBright,
+        alpha: baseAlpha * twinkle,
+      });
+    }
+
+    // Radiating kinetic speed streaks on time snap
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const maxR = Math.hypot(cx, cy);
+    for (let i = 0; i < this.streaks.length; i += 1) {
+      const st = this.streaks[i];
+      if (!st || !st.active) continue;
+      st.life -= dt;
+      if (st.life <= 0) {
+        st.active = false;
+        continue;
+      }
+      const k = st.life / st.maxLife;
+      const r0 = maxR * (st.innerR + (1 - k) * 0.16);
+      const r1 = r0 + maxR * st.length;
+      g.moveTo(cx + Math.cos(st.angle) * r0, cy + Math.sin(st.angle) * r0)
+        .lineTo(cx + Math.cos(st.angle) * r1, cy + Math.sin(st.angle) * r1)
+        .stroke({ color: st.color, width: 2 * k, alpha: 0.55 * k });
+    }
+
+    // Subtle peak flash accent (hit-stop / player hurt / boss phase)
+    if (this.flashAlpha > 0.005) {
+      g.rect(0, 0, w, h).fill({ color: this.flashColor, alpha: this.flashAlpha });
+    }
+
+    // Crisp un-shaken geometric aim reticle in combat
+    if (inCombat) {
+      const pos = this.worldToScreen(aimWorldX, aimWorldY);
+      const rx = pos.x;
+      const ry = pos.y;
+      const col =
+        selectedSlot !== null
+          ? (SLOT_COLORS[selectedSlot % SLOT_COLORS.length] ?? PALETTE.cyanBright)
+          : slowBlend > 0.5
+            ? PALETTE.cyanBright
+            : PALETTE.amberBright;
+      const size = selectedSlot !== null ? 13 : 10;
+
+      // Outer rotating diamond ticks
+      rg.circle(rx, ry, size + 2).stroke({ color: PALETTE.obsidianDeep, width: 2.5, alpha: 0.6 });
+      rg.circle(rx, ry, size).stroke({ color: col, width: 1.6, alpha: 0.9 });
+      rg.moveTo(rx - size - 6, ry)
+        .lineTo(rx - size + 3, ry)
+        .stroke({ color: col, width: 1.6 });
+      rg.moveTo(rx + size - 3, ry)
+        .lineTo(rx + size + 6, ry)
+        .stroke({ color: col, width: 1.6 });
+      rg.moveTo(rx, ry - size - 6)
+        .lineTo(rx, ry - size + 3)
+        .stroke({ color: col, width: 1.6 });
+      rg.moveTo(rx, ry + size - 3)
+        .lineTo(rx, ry + size + 6)
+        .stroke({ color: col, width: 1.6 });
+      rg.circle(rx, ry, 2).fill({ color: PALETTE.white, alpha: 1 });
+    }
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.calloutQueue.length = 0;
+
+    if (this.app) {
+      try {
+        this.app.destroy(
+          { removeView: true, releaseGlobalResources: true },
+          { children: true, texture: true, textureSource: true },
+        );
+      } catch {
+        // Ignore teardown errors during HMR or headless shutdown
+      }
+      this.app = null;
+    }
+    this.floatingTexts.length = 0;
+  }
+}

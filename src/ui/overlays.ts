@@ -1,0 +1,795 @@
+import type { DailyChallengeInfo, LeaderboardEntry } from "../net/api.js";
+import {
+  ASPECT_ORDER,
+  SANCTUM_UPGRADE_ORDER,
+  getAspectDef,
+  getRelicDef,
+  getSelectableNodeIds,
+  getUpgradeCost,
+  getUpgradeDef,
+  getUpgradeLevel,
+} from "../sim/index.js";
+import type { MapNode, RunState, SanctumSave } from "../sim/types.js";
+import {
+  NODE_META,
+  RARITY_COLOR,
+  escapeHtml,
+  formatDuration,
+  renderOfferCardHtml,
+  renderReorderRelicStripHtml,
+} from "./shared.js";
+
+export type ForgeTab = "upgrade" | "purge" | "reroll";
+
+export function renderTitleScreenHtml(
+  save: SanctumSave,
+  daily: DailyChallengeInfo | null,
+  controlsOpen: boolean,
+  backend: string,
+): string {
+  const aspect = getAspectDef(save.selectedAspect);
+  const dailyBadge = daily
+    ? `<div class="title-badge daily-badge" title="${escapeHtml(daily.modifierDesc)}">
+         <span class="dot"></span>
+         <span>DAILY <strong>${escapeHtml(daily.date)}</strong> · ${escapeHtml(daily.modifierName)}</span>
+       </div>`
+    : `<div class="title-badge daily-badge">
+         <span class="dot"></span>
+         <span>DAILY <strong>Loading…</strong></span>
+       </div>`;
+
+  const controlsDrawer = controlsOpen
+    ? `<div class="controls-drawer" role="region" aria-label="Controls reference">
+         <div class="ctrl-row"><span class="kbd">WASD</span><span>Move (Time flows)</span></div>
+         <div class="ctrl-row"><span class="kbd">MOUSE</span><span>Aim shard arc</span></div>
+         <div class="ctrl-row"><span class="kbd">SPACE</span><span>Phase Dash / i-frames</span></div>
+         <div class="ctrl-row"><span class="kbd">1–4</span><span>Cast card slot</span></div>
+         <div class="ctrl-row"><span class="kbd">CLICK</span><span>Quick-cast affordable</span></div>
+         <div class="ctrl-row"><span class="kbd">P / ESC</span><span>Pause · <span class="kbd">M</span> Mute</span></div>
+       </div>`
+    : "";
+
+  return `
+    <div id="overlay-title" class="overlay-screen overlay-title">
+      <div class="title-card">
+        <div class="title-emblem" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="54" height="54">
+            <defs>
+              <linearGradient id="cs-title-grad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#67e8f9" />
+                <stop offset="50%" stop-color="#38bdf8" />
+                <stop offset="100%" stop-color="#fbbf24" />
+              </linearGradient>
+            </defs>
+            <polygon points="32,3 57,32 32,61 7,32" fill="rgba(12,24,44,0.7)" stroke="url(#cs-title-grad)" stroke-width="2.5" />
+            <polygon points="32,14 46,32 32,50 18,32" fill="url(#cs-title-grad)" opacity="0.88" />
+            <circle cx="32" cy="32" r="5" fill="#05070c" />
+          </svg>
+        </div>
+
+        <h1 class="title-heading">CHRONOSHARD</h1>
+        <p class="title-tagline">Time Moves When You Do</p>
+
+        <div class="title-badges">
+          ${dailyBadge}
+          <div class="title-badge">
+            <span class="dot" style="background:${escapeHtml(aspect.accentColor)};box-shadow:0 0 8px ${escapeHtml(aspect.color)}"></span>
+            <span>ASPECT <strong>${escapeHtml(aspect.name)}</strong>${save.selectedAscension > 0 ? ` · A${save.selectedAscension}` : ""}</span>
+          </div>
+          <div class="title-badge">
+            <span>DUST <strong class="tabular">${save.chronodust}</strong></span>
+          </div>
+        </div>
+
+        <div class="title-actions-primary">
+          <button id="btn-play-standard" type="button" class="btn btn-primary" data-action="play-standard">
+            Play Standard
+          </button>
+          <button id="btn-play-daily" type="button" class="btn btn-amber" data-action="play-daily">
+            Daily Run
+          </button>
+        </div>
+
+        <div class="title-actions-secondary">
+          <button id="btn-open-sanctum" type="button" class="btn btn-ghost" data-action="open-sanctum">
+            Sanctum
+          </button>
+          <button id="btn-open-leaderboard" type="button" class="btn btn-ghost" data-action="open-leaderboard">
+            Leaderboard
+          </button>
+          <button
+            id="btn-toggle-controls"
+            type="button"
+            class="btn btn-ghost"
+            data-action="toggle-controls"
+            aria-expanded="${controlsOpen ? "true" : "false"}"
+          >
+            Controls
+          </button>
+        </div>
+
+        ${controlsDrawer}
+
+        <div class="title-meta tabular">
+          <span>Best ${save.bestScore.toLocaleString()}</span>
+          <span>Wins ${save.victories}/${save.totalRuns}</span>
+          <span>Renderer ${escapeHtml(backend.toUpperCase())}</span>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderMapOverlayHtml(run: RunState): string {
+  const selectable = new Set(getSelectableNodeIds(run.map, run.currentNodeId, run.visitedNodeIds));
+  const visited = new Set(run.visitedNodeIds);
+  const byId = new Map<string, MapNode>();
+  for (const node of run.map.nodes) {
+    byId.set(node.id, node);
+  }
+
+  // Horizontal layout: row 0 on the left (7%) -> row 5 boss on the right (93%)
+  const mapPos = (node: MapNode): { leftPct: number; topPct: number } => {
+    const leftPct = 7 + node.y * 86;
+    const topPct = 14 + node.x * 72;
+    return { leftPct, topPct };
+  };
+
+  const edgesSvg = run.map.nodes
+    .flatMap((from) =>
+      from.nextIds.map((nextId) => {
+        const to = byId.get(nextId);
+        if (!to) return "";
+        const p1 = mapPos(from);
+        const p2 = mapPos(to);
+        const isVisitedEdge = visited.has(from.id) && visited.has(to.id);
+        const isReachableEdge = from.id === run.currentNodeId && selectable.has(to.id);
+        const cls = isReachableEdge
+          ? "map-edge reachable"
+          : isVisitedEdge
+            ? "map-edge visited"
+            : "map-edge";
+        const mx = (p1.leftPct + p2.leftPct) * 0.5;
+        return `<path class="${cls}" d="M ${p1.leftPct} ${p1.topPct} C ${mx} ${p1.topPct}, ${mx} ${p2.topPct}, ${p2.leftPct} ${p2.topPct}" vector-effect="non-scaling-stroke" />`;
+      }),
+    )
+    .join("");
+
+  const nodesHtml = run.map.nodes
+    .map((node) => {
+      const meta = NODE_META[node.type];
+      const pos = mapPos(node);
+      const isSelectable = selectable.has(node.id);
+      const isCurrent = node.id === run.currentNodeId;
+      const isVisited = visited.has(node.id);
+      const cls = [
+        "map-node",
+        isSelectable ? "selectable" : "",
+        isCurrent ? "current" : "",
+        isVisited && !isCurrent ? "visited" : "",
+        !isSelectable && !isVisited ? "locked" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      return `
+        <button
+          type="button"
+          class="${cls}"
+          data-action="select-node"
+          data-node-id="${escapeHtml(node.id)}"
+          data-type="${node.type}"
+          style="left:${pos.leftPct}%;top:${pos.topPct}%;"
+          title="${escapeHtml(meta.label)} — ${escapeHtml(meta.desc)}"
+          aria-label="${escapeHtml(meta.label)} (Row ${node.row + 1})${isSelectable ? ", selectable" : isVisited ? ", visited" : ", locked"}"
+          ${isSelectable ? "" : "disabled"}
+        >
+          <span class="map-node-icon" aria-hidden="true">${meta.icon}</span>
+          <span class="map-node-label">${meta.label}</span>
+        </button>
+      `;
+    })
+    .join("");
+
+  const eventBanner = run.lastEventResult
+    ? `<div class="event-result-banner">${escapeHtml(run.lastEventResult)}</div>`
+    : "";
+
+  return `
+    <div id="overlay-map" class="overlay-screen">
+      <div class="screen-shell">
+        <div class="screen-header">
+          <div class="screen-title-group">
+            <span class="screen-eyebrow">${run.mode === "daily" ? "Daily Challenge" : "Standard Run"} · ${run.aspect.toUpperCase()}${run.ascension > 0 ? ` · Ascension ${run.ascension}` : ""}</span>
+            <h2 class="screen-title">${escapeHtml(run.map.title)}</h2>
+          </div>
+          <div class="screen-stats">
+            <div class="stat-chip hp"><span>HP</span><strong class="tabular">${Math.ceil(run.hp)}/${run.maxHp}</strong></div>
+            <div class="stat-chip gold"><span>GOLD</span><strong class="tabular">${run.gold}</strong></div>
+            <div class="stat-chip"><span>DECK</span><strong class="tabular">${run.deck.length}</strong></div>
+            <div class="stat-chip"><span>SCORE</span><strong class="tabular">${run.score.toLocaleString()}</strong></div>
+          </div>
+        </div>
+
+        <div class="screen-body">
+          ${renderReorderRelicStripHtml(run.relics)}
+          ${eventBanner}
+          <div class="map-stage" role="region" aria-label="Act progression map">
+            <svg class="map-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+              ${edgesSvg}
+            </svg>
+            ${nodesHtml}
+          </div>
+        </div>
+
+        <div class="screen-footer">
+          <span class="text-muted" style="font-size:11.5px;color:var(--text-secondary)">
+            Choose a pulsing cyan node to advance. Reorder relics left→right so +Mult triggers before ×Mult.
+          </span>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="pause-open">Menu</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderRewardOverlayHtml(run: RunState): string {
+  const reward = run.reward;
+  if (!reward) return "";
+
+  const relicSection = reward.relics
+    .map((relic) => {
+      const def = getRelicDef(relic.defId);
+      const color = RARITY_COLOR[relic.rarity];
+      const affixes = relic.affixes.map((a) => `<span>${escapeHtml(a.label)}</span>`).join(" · ");
+      return `
+        <div class="relic-drop-banner" data-rarity="${relic.rarity}">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span style="font-size:20px" aria-hidden="true">${escapeHtml(def.icon)}</span>
+              <strong style="font-size:14px">${escapeHtml(def.name)}</strong>
+              <span style="font-size:10.5px;font-weight:700;text-transform:uppercase;color:${color}">${relic.rarity}</span>
+            </div>
+            <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">${escapeHtml(def.description)}</div>
+            ${affixes ? `<div style="font-size:10.5px;color:var(--cyan-bright);margin-top:3px;font-family:var(--font-mono)">${affixes}</div>` : ""}
+          </div>
+          <button
+            type="button"
+            class="btn ${reward.relicClaimed ? "btn-ghost" : "btn-amber"} btn-sm"
+            data-action="claim-relic"
+            data-relic-uid="${escapeHtml(relic.uid)}"
+            ${reward.relicClaimed ? "disabled" : ""}
+          >
+            ${reward.relicClaimed ? "Claimed" : "Claim Relic"}
+          </button>
+        </div>
+      `;
+    })
+    .join("");
+
+  const cardGrid = reward.cards
+    .map((card) => renderOfferCardHtml(card, "claim-card", reward.cardClaimed))
+    .join("");
+
+  return `
+    <div id="overlay-reward" class="overlay-screen">
+      <div class="screen-shell compact">
+        <div class="screen-header">
+          <div class="screen-title-group">
+            <span class="screen-eyebrow">${reward.sourceType === "boss" ? "Boss Vanquished" : reward.sourceType === "elite" ? "Elite Cleared" : "Arena Cleared"}</span>
+            <h2 class="screen-title">Spoils of the Prism</h2>
+          </div>
+          <div class="screen-stats">
+            <div class="stat-chip gold"><span>+${reward.gold} GOLD</span></div>
+            <div class="stat-chip hp"><span>HP</span><strong class="tabular">${Math.ceil(run.hp)}/${run.maxHp}</strong></div>
+          </div>
+        </div>
+
+        <div class="screen-body">
+          ${renderReorderRelicStripHtml(run.relics)}
+          ${relicSection}
+          <p class="section-label">${reward.cardClaimed ? "Card Added to Deck" : "Draft 1 Card to Add to Your Deck"}</p>
+          <div class="reward-grid">${cardGrid}</div>
+        </div>
+
+        <div class="screen-footer">
+          <button type="button" class="btn btn-ghost btn-sm" data-action="skip-reward">Skip Remaining</button>
+          <button id="btn-reward-continue" type="button" class="btn btn-primary" data-action="proceed-map">
+            ${reward.sourceType === "boss" ? (run.act >= run.maxActs ? "Claim Victory" : "Enter Next Act") : "Continue to Map"}
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderForgeOverlayHtml(run: RunState, activeTab: ForgeTab): string {
+  const canAct = run.forgeActionsLeft > 0;
+  let contentHtml = "";
+
+  if (activeTab === "upgrade") {
+    const unupgraded = run.deck.filter((c) => !c.upgraded);
+    contentHtml =
+      unupgraded.length > 0
+        ? `<div class="forge-grid">${unupgraded.map((c) => renderOfferCardHtml(c, "forge-upgrade", !canAct)).join("")}</div>`
+        : `<div class="lb-empty">All cards in your deck are already upgraded.</div>`;
+  } else if (activeTab === "purge") {
+    const tooSmall = run.deck.length <= 4;
+    contentHtml = `<div class="forge-grid">${run.deck
+      .map((c) => renderOfferCardHtml(c, "forge-purge", !canAct || tooSmall))
+      .join("")}</div>`;
+  } else {
+    contentHtml = `<div class="reward-grid">${run.relics
+      .map((r) => {
+        const def = getRelicDef(r.defId);
+        const color = RARITY_COLOR[r.rarity];
+        const affixes = r.affixes.map((a) => `<li>${escapeHtml(a.label)}</li>`).join("");
+        return `
+          <button
+            type="button"
+            class="offer-card"
+            data-action="forge-reroll"
+            data-relic-uid="${escapeHtml(r.uid)}"
+            data-rarity="${r.rarity}"
+            style="--card-accent:${color}"
+            ${!canAct ? "disabled" : ""}
+          >
+            <div class="offer-card-head">
+              <h3 class="offer-card-title">${escapeHtml(def.icon)} ${escapeHtml(def.name)}</h3>
+              <span style="font-size:10px;font-weight:700;text-transform:uppercase;color:${color}">${r.rarity}</span>
+            </div>
+            <p class="offer-card-desc">${escapeHtml(def.description)}</p>
+            ${affixes ? `<ul class="affix-list">${affixes}</ul>` : ""}
+          </button>
+        `;
+      })
+      .join("")}</div>`;
+  }
+
+  return `
+    <div id="overlay-forge" class="overlay-screen">
+      <div class="screen-shell">
+        <div class="screen-header">
+          <div class="screen-title-group">
+            <span class="screen-eyebrow">Molten Sanctuary · +25% HP Restored</span>
+            <h2 class="screen-title">The Chrono Forge</h2>
+          </div>
+          <div class="screen-stats">
+            <div class="stat-chip dust"><span>ACTIONS</span><strong class="tabular">${run.forgeActionsLeft}</strong></div>
+            <div class="stat-chip hp"><span>HP</span><strong class="tabular">${Math.ceil(run.hp)}/${run.maxHp}</strong></div>
+            <div class="stat-chip"><span>DECK</span><strong class="tabular">${run.deck.length}</strong></div>
+          </div>
+        </div>
+
+        <div class="screen-body">
+          ${renderReorderRelicStripHtml(run.relics)}
+          <div class="forge-tabs" role="tablist" aria-label="Forge actions">
+            <button type="button" class="btn btn-sm forge-tab ${activeTab === "upgrade" ? "active" : ""}" data-action="forge-tab" data-tab="upgrade">Upgrade Card</button>
+            <button type="button" class="btn btn-sm forge-tab ${activeTab === "purge" ? "active" : ""}" data-action="forge-tab" data-tab="purge">Purge Card (min 4)</button>
+            <button type="button" class="btn btn-sm forge-tab ${activeTab === "reroll" ? "active" : ""}" data-action="forge-tab" data-tab="reroll">Reroll Relic</button>
+          </div>
+          ${contentHtml}
+        </div>
+
+        <div class="screen-footer">
+          <span style="font-size:11.5px;color:var(--text-secondary)">
+            ${canAct ? "Select a card or relic above to temper your build." : "Forge charges spent. Ready to depart."}
+          </span>
+          <button type="button" class="btn btn-primary" data-action="proceed-map">Continue to Map</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderVaultOverlayHtml(run: RunState): string {
+  const relicsHtml = run.vaultRelics
+    .map((relic) => {
+      const def = getRelicDef(relic.defId);
+      const color = RARITY_COLOR[relic.rarity];
+      const affixes = relic.affixes.map((a) => `<li>${escapeHtml(a.label)}</li>`).join("");
+      return `
+        <button
+          type="button"
+          class="offer-card"
+          data-action="claim-vault-relic"
+          data-relic-uid="${escapeHtml(relic.uid)}"
+          data-rarity="${relic.rarity}"
+          style="--card-accent:${color}"
+        >
+          <div class="offer-card-head">
+            <h3 class="offer-card-title"><span aria-hidden="true">${escapeHtml(def.icon)}</span> ${escapeHtml(def.name)}</h3>
+            <span style="font-size:10px;font-weight:700;text-transform:uppercase;color:${color}">${relic.rarity}</span>
+          </div>
+          <p class="offer-card-desc">${escapeHtml(def.description)}</p>
+          ${affixes ? `<ul class="affix-list">${affixes}</ul>` : ""}
+        </button>
+      `;
+    })
+    .join("");
+
+  return `
+    <div id="overlay-vault" class="overlay-screen">
+      <div class="screen-shell compact">
+        <div class="screen-header">
+          <div class="screen-title-group">
+            <span class="screen-eyebrow">Sealed Prism Reliquary</span>
+            <h2 class="screen-title">Choose a High-Tier Relic</h2>
+          </div>
+          <div class="screen-stats">
+            <div class="stat-chip hp"><span>HP</span><strong class="tabular">${Math.ceil(run.hp)}/${run.maxHp}</strong></div>
+          </div>
+        </div>
+
+        <div class="screen-body">
+          ${renderReorderRelicStripHtml(run.relics)}
+          <div class="reward-grid">${relicsHtml}</div>
+        </div>
+
+        <div class="screen-footer">
+          <span style="font-size:11.5px;color:var(--text-secondary)">Select one relic to claim and continue to the map.</span>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="proceed-map">Leave Vault</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderEventOverlayHtml(run: RunState): string {
+  const ev = run.currentEvent;
+  if (!ev) return "";
+
+  const choicesHtml = ev.choices
+    .map((choice) => {
+      const lacksGold = choice.requiresGold !== undefined && run.gold < choice.requiresGold;
+      const lacksHp = choice.requiresMinHp !== undefined && run.hp < choice.requiresMinHp;
+      const disabled = lacksGold || lacksHp;
+      const costTag = choice.costLabel
+        ? `<span style="font-size:11px;color:${disabled ? "#fb7185" : "var(--amber-bright)"}">${escapeHtml(choice.costLabel)}</span>`
+        : "";
+      return `
+        <button
+          type="button"
+          class="event-choice-btn"
+          data-action="choose-event"
+          data-choice-id="${escapeHtml(choice.id)}"
+          ${disabled ? "disabled" : ""}
+        >
+          <div class="event-choice-head">
+            <span>${escapeHtml(choice.label)}</span>
+            ${costTag}
+          </div>
+          <span class="event-choice-desc">${escapeHtml(choice.description)}</span>
+        </button>
+      `;
+    })
+    .join("");
+
+  return `
+    <div id="overlay-event" class="overlay-screen">
+      <div class="screen-shell compact">
+        <div class="screen-header">
+          <div class="screen-title-group">
+            <span class="screen-eyebrow">Temporal Anomaly</span>
+            <h2 class="screen-title">${escapeHtml(ev.title)}</h2>
+          </div>
+          <div class="screen-stats">
+            <div class="stat-chip hp"><span>HP</span><strong class="tabular">${Math.ceil(run.hp)}/${run.maxHp}</strong></div>
+            <div class="stat-chip gold"><span>GOLD</span><strong class="tabular">${run.gold}</strong></div>
+          </div>
+        </div>
+
+        <div class="screen-body">
+          <p class="event-flavor" style="border-left-color:${escapeHtml(ev.accentColor)}">${escapeHtml(ev.flavor)}</p>
+          <div class="event-choices">${choicesHtml}</div>
+        </div>
+
+        <div class="screen-footer">
+          <span style="font-size:11px;color:var(--text-muted)">Choices apply immediately and return to the map.</span>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderSanctumOverlayHtml(save: SanctumSave, exportedCode: string): string {
+  const maxAsc = save.victories > 0 ? Math.min(10, save.bestAscension + 1) : 0;
+
+  const aspectsHtml = ASPECT_ORDER.map((id) => {
+    const def = getAspectDef(id);
+    const unlocked = save.unlockedAspects.includes(id);
+    const selected = save.selectedAspect === id;
+    const canAfford = save.chronodust >= def.unlockCost;
+    return `
+      <div class="aspect-card ${selected ? "selected" : ""}">
+        <div style="min-width:0">
+          <h4 style="color:${escapeHtml(def.accentColor)}">${escapeHtml(def.name)}</h4>
+          <p>${escapeHtml(def.description)}</p>
+        </div>
+        <button
+          type="button"
+          class="btn btn-sm ${selected ? "btn-primary" : unlocked ? "btn-ghost" : "btn-amber"}"
+          data-action="${unlocked ? "select-aspect" : "unlock-aspect"}"
+          data-aspect="${id}"
+          ${!unlocked && !canAfford ? "disabled" : ""}
+        >
+          ${selected ? "Selected" : unlocked ? "Equip" : `Unlock ${def.unlockCost}`}
+        </button>
+      </div>
+    `;
+  }).join("");
+
+  const upgradesHtml = SANCTUM_UPGRADE_ORDER.map((id) => {
+    const def = getUpgradeDef(id);
+    const lvl = getUpgradeLevel(save, id);
+    const maxed = lvl >= def.maxLevel;
+    const cost = getUpgradeCost(save, id);
+    const canAfford = !maxed && save.chronodust >= cost;
+    const pips = Array.from(
+      { length: def.maxLevel },
+      (_, idx) => `<span class="pip ${idx < lvl ? "filled" : ""}"></span>`,
+    ).join("");
+    return `
+      <div class="upgrade-card">
+        <div class="upgrade-head">
+          <span>${escapeHtml(def.icon)} ${escapeHtml(def.name)}</span>
+          <span class="tabular" style="font-size:10.5px;color:var(--cyan-bright)">+${lvl * def.valuePerLevel}${escapeHtml(def.unit)}</span>
+        </div>
+        <div class="upgrade-desc">${escapeHtml(def.description)}</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:auto">
+          <div class="pip-row" aria-label="Level ${lvl} of ${def.maxLevel}">${pips}</div>
+          <button
+            type="button"
+            class="btn btn-sm ${maxed ? "btn-ghost" : "btn-primary"}"
+            data-action="buy-upgrade"
+            data-upgrade="${id}"
+            ${!canAfford ? "disabled" : ""}
+          >
+            ${maxed ? "Max" : `${cost} ✦`}
+          </button>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  return `
+    <div id="overlay-sanctum" class="overlay-screen">
+      <div class="screen-shell">
+        <div class="screen-header">
+          <div class="screen-title-group">
+            <span class="screen-eyebrow">Persistent Meta Progression</span>
+            <h2 class="screen-title">The Sanctum</h2>
+          </div>
+          <div class="screen-stats">
+            <div class="stat-chip dust"><span>CHRONODUST</span><strong class="tabular">${save.chronodust}</strong></div>
+            <div class="stat-chip"><span>BEST</span><strong class="tabular">${save.bestScore.toLocaleString()}</strong></div>
+            <div class="stat-chip"><span>WINS</span><strong class="tabular">${save.victories}/${save.totalRuns}</strong></div>
+          </div>
+        </div>
+
+        <div class="screen-body">
+          <div class="sanctum-grid">
+            <div class="sanctum-col">
+              <p class="section-label">Choose Aspect</p>
+              <div class="aspect-list">${aspectsHtml}</div>
+              <div class="ascension-row">
+                <div>
+                  <div style="font-size:12px;font-weight:700">Ascension Tier</div>
+                  <div style="font-size:10.5px;color:var(--text-muted)">
+                    ${maxAsc === 0 ? "Win 1 run to unlock Ascension 1." : `Unlocked up to A${maxAsc}.`}
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <button type="button" class="btn btn-ghost btn-sm" data-action="asc-change" data-delta="-1" ${save.selectedAscension <= 0 ? "disabled" : ""}>−</button>
+                  <strong class="tabular" style="min-width:28px;text-align:center">A${save.selectedAscension}</strong>
+                  <button type="button" class="btn btn-ghost btn-sm" data-action="asc-change" data-delta="1" ${save.selectedAscension >= maxAsc ? "disabled" : ""}>+</button>
+                </div>
+              </div>
+              <div class="save-panel">
+                <p class="section-label">Profile &amp; Save Sync</p>
+                <div class="input-row">
+                  <label class="sr-only" for="sanctum-callsign">Callsign</label>
+                  <input id="sanctum-callsign" class="text-input" type="text" maxlength="18" value="${escapeHtml(save.callsign)}" placeholder="Callsign" />
+                  <button type="button" class="btn btn-ghost btn-sm" data-action="save-callsign">Set</button>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-ghost btn-sm" data-action="export-save">Export Code</button>
+                  <button type="button" class="btn btn-ghost btn-sm" data-action="import-save">Import Code</button>
+                  <button type="button" class="btn btn-primary btn-sm" data-action="cloud-push">Cloud Save</button>
+                  <button type="button" class="btn btn-amber btn-sm" data-action="cloud-pull">Cloud Load</button>
+                </div>
+                <textarea id="sanctum-save-code" class="save-code-box" placeholder="Paste CS1:... save code here to import, or click Export Code.">${escapeHtml(exportedCode)}</textarea>
+              </div>
+            </div>
+
+            <div class="sanctum-col">
+              <p class="section-label">Permanent Prism Upgrades</p>
+              <div class="upgrade-grid">${upgradesHtml}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="screen-footer">
+          <span class="tabular" style="font-size:10.5px;color:var(--text-muted)">Profile ID: ${escapeHtml(save.profileId)}</span>
+          <button type="button" class="btn btn-primary" data-action="back-title">Back to Title</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderPauseModalHtml(muted: boolean): string {
+  return `
+    <div id="overlay-pause" class="overlay-screen overlay-modal" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+      <div class="screen-shell narrow">
+        <div class="screen-header">
+          <div class="screen-title-group">
+            <span class="screen-eyebrow">Time Suspended</span>
+            <h2 id="pause-title" class="screen-title">Paused</h2>
+          </div>
+        </div>
+        <div class="screen-body">
+          <div class="controls-drawer" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+            <div class="ctrl-row"><span class="kbd">WASD</span><span>Move / Flow Time</span></div>
+            <div class="ctrl-row"><span class="kbd">SPACE</span><span>Phase Dash</span></div>
+            <div class="ctrl-row"><span class="kbd">1–4</span><span>Cast Card Slot</span></div>
+            <div class="ctrl-row"><span class="kbd">CLICK</span><span>Quick-cast Card</span></div>
+            <div class="ctrl-row"><span class="kbd">M</span><span>Mute Toggle</span></div>
+            <div class="ctrl-row"><span class="kbd">ESC/P</span><span>Resume</span></div>
+          </div>
+          <div class="pause-actions">
+            <button id="btn-pause-resume" type="button" class="btn btn-primary" data-action="pause-resume">Resume</button>
+            <button type="button" class="btn btn-ghost" data-action="toggle-mute">Audio: ${muted ? "Muted" : "Active"}</button>
+            <button type="button" class="btn btn-danger" data-action="abandon-run">Abandon Run to Title</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderSummaryModalHtml(
+  run: RunState,
+  callsign: string,
+  submitState: { status: "idle" | "submitting" | "done" | "error"; message: string; rank?: number },
+): string {
+  const s = run.summary;
+  if (!s) return "";
+  const isDisabled = submitState.status === "submitting" || submitState.status === "done";
+  const statusLine = submitState.message
+    ? `<div class="event-result-banner" style="${
+        submitState.status === "error"
+          ? "background:rgba(136,19,55,0.4);border-color:rgba(244,63,94,0.65);color:#ffe4e6"
+          : ""
+      }">${escapeHtml(submitState.message)}</div>`
+    : "";
+
+  return `
+    <div id="overlay-summary" class="overlay-screen overlay-modal" role="dialog" aria-modal="true" aria-labelledby="summary-title">
+      <div class="screen-shell compact">
+        <div class="screen-header">
+          <div class="screen-title-group">
+            <span class="screen-eyebrow">${s.mode === "daily" ? "Daily Run Complete" : "Standard Run Complete"}</span>
+            <h2 id="summary-title" class="screen-title ${s.won ? "summary-banner-won" : "summary-banner-lost"}">
+              ${s.won ? "PRISM ASCENDANT — VICTORY" : "TIME SHATTERED — DEFEAT"}
+            </h2>
+          </div>
+          <div class="stat-chip dust"><span>+${s.chronodustEarned} DUST</span></div>
+        </div>
+
+        <div class="screen-body">
+          <div class="summary-stats">
+            <div class="summary-stat"><span>Score</span><strong>${s.score.toLocaleString()}</strong></div>
+            <div class="summary-stat"><span>Act / Floor</span><strong>${s.actReached} · ${s.floorReached}</strong></div>
+            <div class="summary-stat"><span>Duration</span><strong>${formatDuration(s.durationMs)}</strong></div>
+            <div class="summary-stat"><span>Slain</span><strong>${s.enemiesSlain}</strong></div>
+            <div class="summary-stat"><span>Max Combo</span><strong>${s.maxCombo}×</strong></div>
+            <div class="summary-stat"><span>Max Hit</span><strong>${s.maxHit}</strong></div>
+            <div class="summary-stat"><span>Deck Size</span><strong>${s.deckSize}</strong></div>
+            <div class="summary-stat"><span>Relics</span><strong>${s.relicCount}</strong></div>
+          </div>
+
+          <div class="save-panel">
+            <div class="input-row">
+              <label class="sr-only" for="summary-callsign">Leaderboard callsign</label>
+              <input id="summary-callsign" class="text-input" type="text" maxlength="18" value="${escapeHtml(callsign)}" placeholder="Callsign (2–18 chars)" />
+              <button
+                id="btn-submit-score"
+                type="button"
+                class="btn btn-amber btn-sm"
+                data-action="submit-score"
+                ${isDisabled ? "disabled" : ""}
+              >
+                ${submitState.status === "submitting" ? "Submitting…" : submitState.status === "done" ? `Ranked #${submitState.rank ?? "?"}` : "Submit Score"}
+              </button>
+            </div>
+            ${statusLine}
+          </div>
+        </div>
+
+        <div class="screen-footer">
+          <div style="display:flex;gap:8px">
+            <button type="button" class="btn btn-ghost btn-sm" data-action="summary-sanctum">Sanctum</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="back-title">Title</button>
+          </div>
+          <button id="btn-play-again" type="button" class="btn btn-primary" data-action="play-again">
+            Play Again
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderLeaderboardModalHtml(
+  mode: "standard" | "daily",
+  loading: boolean,
+  error: string | null,
+  entries: readonly LeaderboardEntry[],
+  dailyDate: string | null,
+): string {
+  let bodyHtml = "";
+  if (loading) {
+    bodyHtml = `<div class="lb-empty">Loading rankings…</div>`;
+  } else if (error) {
+    bodyHtml = `<div class="lb-empty">${escapeHtml(error)}</div>`;
+  } else if (entries.length === 0) {
+    bodyHtml = `<div class="lb-empty">No runs recorded yet. Be the first to claim #1!</div>`;
+  } else {
+    const rows = entries
+      .map(
+        (e, i) => `
+        <tr>
+          <td class="rank-cell tabular">#${i + 1}</td>
+          <td>${escapeHtml(e.callsign)}</td>
+          <td style="text-transform:capitalize">${escapeHtml(e.aspect)}</td>
+          <td class="tabular">A${e.ascension}</td>
+          <td class="tabular">${e.actReached}–${e.floorReached}</td>
+          <td class="score-cell tabular">${e.score.toLocaleString()}</td>
+          <td class="${e.won ? "win-cell" : "loss-cell"}">${e.won ? "Won" : "Fallen"}</td>
+        </tr>`,
+      )
+      .join("");
+    bodyHtml = `
+      <table class="lb-table">
+        <thead>
+          <tr>
+            <th>Rank</th>
+            <th>Callsign</th>
+            <th>Aspect</th>
+            <th>Asc</th>
+            <th>Act/Floor</th>
+            <th>Score</th>
+            <th>Outcome</th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    `;
+  }
+
+  return `
+    <div id="overlay-leaderboard" class="overlay-screen overlay-modal" role="dialog" aria-modal="true" aria-labelledby="lb-title">
+      <div class="screen-shell compact">
+        <div class="screen-header">
+          <div class="screen-title-group">
+            <span class="screen-eyebrow">${mode === "daily" ? `Daily Rankings${dailyDate ? ` · ${dailyDate}` : ""}` : "All-Time Rankings"}</span>
+            <h2 id="lb-title" class="screen-title">Leaderboard</h2>
+          </div>
+          <div class="lb-tabs">
+            <button type="button" class="btn btn-sm ${mode === "standard" ? "btn-primary" : "btn-ghost"}" data-action="lb-tab" data-mode="standard">Standard</button>
+            <button type="button" class="btn btn-sm ${mode === "daily" ? "btn-amber" : "btn-ghost"}" data-action="lb-tab" data-mode="daily">Daily</button>
+          </div>
+        </div>
+
+        <div class="screen-body">
+          <div class="lb-table-wrap">${bodyHtml}</div>
+        </div>
+
+        <div class="screen-footer">
+          <button type="button" class="btn btn-ghost btn-sm" data-action="lb-refresh">Refresh</button>
+          <button type="button" class="btn btn-primary btn-sm" data-action="close-leaderboard">Close</button>
+        </div>
+      </div>
+    </div>
+  `;
+}

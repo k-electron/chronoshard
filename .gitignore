@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+.env
+.env.*
+playwright-report/
+test-results/
+.game-loop/
+*.log
+.DS_Store
+coverage/
+scratch/

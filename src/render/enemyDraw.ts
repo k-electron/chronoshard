@@ -1,0 +1,410 @@
+import type { Graphics } from "pixi.js";
+import { getEnemyDef } from "../sim/content/enemies";
+import type { EnemyEntity } from "../sim/types";
+import { PALETTE, lerpColor, parseHexColor } from "./color";
+
+function regularPolygon(
+  cx: number,
+  cy: number,
+  radius: number,
+  sides: number,
+  angleOffset: number,
+): number[] {
+  const pts: number[] = [];
+  for (let i = 0; i < sides; i += 1) {
+    const a = angleOffset + (i / sides) * Math.PI * 2;
+    pts.push(cx + Math.cos(a) * radius, cy + Math.sin(a) * radius);
+  }
+  return pts;
+}
+
+export function drawEnemyEntity(
+  g: Graphics,
+  hpG: Graphics,
+  enemy: EnemyEntity,
+  time: number,
+): void {
+  const def = getEnemyDef(enemy.archetypeId);
+  const baseColor = parseHexColor(def.color, PALETTE.crimsonCore);
+  const accentColor = parseHexColor(def.accentColor, PALETTE.white);
+  const flash = Math.min(1, Math.max(0, enemy.hitFlash * 5));
+  const fillColor = lerpColor(baseColor, PALETTE.white, flash);
+  const rimColor = lerpColor(accentColor, PALETTE.white, flash);
+  const { x, y, radius: r, facingAngle: ang } = enemy;
+  const isTelegraphing = enemy.aiState === "telegraph";
+  const telegraphPulse = isTelegraphing ? 0.5 + 0.5 * Math.sin(time * 26) : 0;
+
+  // Elite golden spiked halo
+  if (enemy.isElite) {
+    const spin = time * 1.4;
+    const outerPts: number[] = [];
+    const spikes = 8;
+    for (let i = 0; i < spikes * 2; i += 1) {
+      const sr = i % 2 === 0 ? r + 11 : r + 4;
+      const sa = spin + (i / (spikes * 2)) * Math.PI * 2;
+      outerPts.push(x + Math.cos(sa) * sr, y + Math.sin(sa) * sr);
+    }
+    g.poly(outerPts, true).stroke({ color: PALETTE.gold, width: 1.8, alpha: 0.78 });
+    g.circle(x, y, r + 6).fill({ color: PALETTE.gold, alpha: 0.08 });
+  }
+
+  // Subtle ambient glow under enemy silhouette
+  g.circle(x, y, r + 5 + telegraphPulse * 4).fill({
+    color: isTelegraphing ? PALETTE.crimsonCore : baseColor,
+    alpha: isTelegraphing ? 0.22 + telegraphPulse * 0.14 : 0.14,
+  });
+
+  // Distinct geometric silhouettes for all 8 regular archetypes + 3 bosses
+  switch (enemy.archetypeId) {
+    case "acolyte": {
+      const pts = [
+        x + Math.cos(ang) * (r * 1.18),
+        y + Math.sin(ang) * (r * 1.18),
+        x + Math.cos(ang + Math.PI * 0.5) * (r * 0.85),
+        y + Math.sin(ang + Math.PI * 0.5) * (r * 0.85),
+        x + Math.cos(ang + Math.PI) * (r * 1.0),
+        y + Math.sin(ang + Math.PI) * (r * 1.0),
+        x + Math.cos(ang - Math.PI * 0.5) * (r * 0.85),
+        y + Math.sin(ang - Math.PI * 0.5) * (r * 0.85),
+      ];
+      g.poly(pts, true)
+        .fill({ color: PALETTE.obsidianMid, alpha: 0.94 })
+        .stroke({ color: rimColor, width: 2.2 });
+      g.poly(regularPolygon(x, y, r * 0.62, 4, ang), true).fill({
+        color: fillColor,
+        alpha: 0.9,
+      });
+      g.circle(x + Math.cos(ang) * (r * 0.22), y + Math.sin(ang) * (r * 0.22), r * 0.22).fill({
+        color: PALETTE.white,
+        alpha: 0.95,
+      });
+      break;
+    }
+
+    case "sniper": {
+      const nose = r * 1.38;
+      const tail = r * 0.85;
+      const wing = r * 0.82;
+      const pts = [
+        x + Math.cos(ang) * nose,
+        y + Math.sin(ang) * nose,
+        x + Math.cos(ang + 2.15) * wing,
+        y + Math.sin(ang + 2.15) * wing,
+        x + Math.cos(ang + Math.PI) * (tail * 0.45),
+        y + Math.sin(ang + Math.PI) * (tail * 0.45),
+        x + Math.cos(ang - 2.15) * wing,
+        y + Math.sin(ang - 2.15) * wing,
+      ];
+      g.poly(pts, true)
+        .fill({ color: fillColor, alpha: 0.92 })
+        .stroke({ color: rimColor, width: 2 });
+      // Railgun spine + optic core
+      g.moveTo(x - Math.cos(ang) * r * 0.5, y - Math.sin(ang) * r * 0.5)
+        .lineTo(x + Math.cos(ang) * (r * 1.25), y + Math.sin(ang) * (r * 1.25))
+        .stroke({ color: PALETTE.white, width: 2.2, alpha: 0.9 });
+      g.circle(x + Math.cos(ang) * (r * 0.2), y + Math.sin(ang) * (r * 0.2), 3.6).fill({
+        color: isTelegraphing ? PALETTE.crimsonBright : PALETTE.white,
+        alpha: 1,
+      });
+      break;
+    }
+
+    case "charger": {
+      const pts = [
+        x + Math.cos(ang) * (r * 1.35),
+        y + Math.sin(ang) * (r * 1.35),
+        x + Math.cos(ang + 1.05) * (r * 1.08),
+        y + Math.sin(ang + 1.05) * (r * 1.08),
+        x + Math.cos(ang + 2.55) * (r * 0.92),
+        y + Math.sin(ang + 2.55) * (r * 0.92),
+        x + Math.cos(ang + Math.PI) * (r * 0.5),
+        y + Math.sin(ang + Math.PI) * (r * 0.5),
+        x + Math.cos(ang - 2.55) * (r * 0.92),
+        y + Math.sin(ang - 2.55) * (r * 0.92),
+        x + Math.cos(ang - 1.05) * (r * 1.08),
+        y + Math.sin(ang - 1.05) * (r * 1.08),
+      ];
+      g.poly(pts, true)
+        .fill({ color: fillColor, alpha: 0.95 })
+        .stroke({ color: rimColor, width: 2.2 });
+      // Armored front chevron blade
+      g.moveTo(x + Math.cos(ang + 0.9) * (r * 0.85), y + Math.sin(ang + 0.9) * (r * 0.85))
+        .lineTo(x + Math.cos(ang) * (r * 1.4), y + Math.sin(ang) * (r * 1.4))
+        .lineTo(x + Math.cos(ang - 0.9) * (r * 0.85), y + Math.sin(ang - 0.9) * (r * 0.85))
+        .stroke({ color: isTelegraphing ? PALETTE.amberBright : PALETTE.white, width: 2.8 });
+      break;
+    }
+
+    case "mortar": {
+      const oct = regularPolygon(x, y, r, 8, Math.PI / 8);
+      g.poly(oct, true)
+        .fill({ color: PALETTE.obsidianMid, alpha: 0.96 })
+        .stroke({ color: rimColor, width: 2.4 });
+      g.poly(regularPolygon(x, y, r * 0.68, 8, -time * 0.6), true)
+        .fill({ color: fillColor, alpha: 0.88 })
+        .stroke({ color: PALETTE.obsidianDeep, width: 1.5 });
+      g.circle(x, y, r * (0.28 + telegraphPulse * 0.14)).fill({
+        color: isTelegraphing ? PALETTE.amberBright : rimColor,
+        alpha: 0.95,
+      });
+      break;
+    }
+
+    case "prism": {
+      const hex = regularPolygon(x, y, r * 1.04, 6, time * 0.5);
+      g.poly(hex, true)
+        .fill({ color: PALETTE.obsidianMid, alpha: 0.92 })
+        .stroke({ color: rimColor, width: 2.4 });
+      const triA = regularPolygon(x, y, r * 0.72, 3, ang);
+      const triB = regularPolygon(x, y, r * 0.72, 3, ang + Math.PI);
+      g.poly(triA, true).fill({ color: fillColor, alpha: 0.72 });
+      g.poly(triB, true).stroke({ color: PALETTE.white, width: 1.6, alpha: 0.85 });
+      g.circle(x, y, r * 0.24).fill({ color: PALETTE.white, alpha: 0.95 });
+      break;
+    }
+
+    case "stalker": {
+      const pts = [
+        x + Math.cos(ang) * (r * 1.32),
+        y + Math.sin(ang) * (r * 1.32),
+        x + Math.cos(ang + 1.45) * (r * 1.18),
+        y + Math.sin(ang + 1.45) * (r * 1.18),
+        x + Math.cos(ang + 2.4) * (r * 0.42),
+        y + Math.sin(ang + 2.4) * (r * 0.42),
+        x + Math.cos(ang + Math.PI) * (r * 1.0),
+        y + Math.sin(ang + Math.PI) * (r * 1.0),
+        x + Math.cos(ang - 2.4) * (r * 0.42),
+        y + Math.sin(ang - 2.4) * (r * 0.42),
+        x + Math.cos(ang - 1.45) * (r * 1.18),
+        y + Math.sin(ang - 1.45) * (r * 1.18),
+      ];
+      g.poly(pts, true)
+        .fill({ color: fillColor, alpha: 0.92 })
+        .stroke({ color: rimColor, width: 2 });
+      g.circle(x + Math.cos(ang) * (r * 0.3), y + Math.sin(ang) * (r * 0.3), 3.4).fill({
+        color: PALETTE.white,
+        alpha: 0.95,
+      });
+      break;
+    }
+
+    case "weaver": {
+      const spin = time * 1.2;
+      const starPts: number[] = [];
+      for (let i = 0; i < 8; i += 1) {
+        const sr = i % 2 === 0 ? r * 1.14 : r * 0.48;
+        const sa = spin + (i / 8) * Math.PI * 2;
+        starPts.push(x + Math.cos(sa) * sr, y + Math.sin(sa) * sr);
+      }
+      g.poly(starPts, true)
+        .fill({ color: fillColor, alpha: 0.9 })
+        .stroke({ color: rimColor, width: 2 });
+      for (let i = 0; i < 4; i += 1) {
+        const a = -spin * 1.4 + (i / 4) * Math.PI * 2;
+        g.circle(x + Math.cos(a) * (r * 0.95), y + Math.sin(a) * (r * 0.95), 3).fill({
+          color: rimColor,
+          alpha: 0.95,
+        });
+      }
+      g.circle(x, y, r * 0.28).fill({ color: PALETTE.white, alpha: 0.92 });
+      break;
+    }
+
+    case "leech": {
+      const pts: number[] = [];
+      for (let i = 0; i <= 5; i += 1) {
+        const t = i / 5;
+        const a = ang + (t - 0.5) * 2.5;
+        pts.push(x + Math.cos(a) * (r * 1.1), y + Math.sin(a) * (r * 1.1));
+      }
+      for (let i = 5; i >= 0; i -= 1) {
+        const t = i / 5;
+        const a = ang + (t - 0.5) * 2.1;
+        pts.push(
+          x + Math.cos(a) * (r * 0.42) - Math.cos(ang) * (r * 0.2),
+          y + Math.sin(a) * (r * 0.42) - Math.sin(ang) * (r * 0.2),
+        );
+      }
+      g.poly(pts, true)
+        .fill({ color: fillColor, alpha: 0.92 })
+        .stroke({ color: rimColor, width: 2 });
+      g.circle(x + Math.cos(ang) * (r * 0.62), y + Math.sin(ang) * (r * 0.62), 4).fill({
+        color: PALETTE.white,
+        alpha: 0.95,
+      });
+      break;
+    }
+
+    case "boss_archon": {
+      // Counter-rotating prism halo rings
+      g.poly(regularPolygon(x, y, r + 18, 6, time * 0.6), true).stroke({
+        color: rimColor,
+        width: 2,
+        alpha: 0.55,
+      });
+      g.poly(regularPolygon(x, y, r + 10, 6, -time * 0.9), true).stroke({
+        color: fillColor,
+        width: 1.8,
+        alpha: 0.72,
+      });
+      // Main faceted glass archon body
+      g.poly(regularPolygon(x, y, r, 8, Math.PI / 8 + time * 0.2), true)
+        .fill({ color: PALETTE.obsidianMid, alpha: 0.95 })
+        .stroke({ color: rimColor, width: 3 });
+      g.poly(regularPolygon(x, y, r * 0.68, 4, ang), true)
+        .fill({ color: fillColor, alpha: 0.92 })
+        .stroke({ color: PALETTE.white, width: 1.8 });
+      // Orbiting prism satellites (scale with phase)
+      const sats = 3 + enemy.phase;
+      for (let i = 0; i < sats; i += 1) {
+        const a = time * 1.4 + (i / sats) * Math.PI * 2;
+        const sx = x + Math.cos(a) * (r + 18);
+        const sy = y + Math.sin(a) * (r + 18);
+        g.poly(regularPolygon(sx, sy, 6, 4, a), true).fill({
+          color: PALETTE.white,
+          alpha: 0.95,
+        });
+      }
+      g.circle(x, y, r * (0.24 + telegraphPulse * 0.08)).fill({ color: PALETTE.white, alpha: 1 });
+      break;
+    }
+
+    case "boss_colossus": {
+      // Heavy outer furnace fortress
+      g.poly(regularPolygon(x, y, r + 14, 12, -time * 0.25), true).stroke({
+        color: PALETTE.amberCore,
+        width: 2.4,
+        alpha: 0.6,
+      });
+      // Piston armor plates
+      for (let i = 0; i < 6; i += 1) {
+        const a = time * 0.35 + (i / 6) * Math.PI * 2;
+        const px = x + Math.cos(a) * (r * 0.92);
+        const py = y + Math.sin(a) * (r * 0.92);
+        g.circle(px, py, 9).fill({ color: PALETTE.obsidianLight }).stroke({
+          color: rimColor,
+          width: 2,
+        });
+      }
+      g.poly(regularPolygon(x, y, r * 0.92, 8, Math.PI / 8), true)
+        .fill({ color: PALETTE.obsidianMid, alpha: 0.96 })
+        .stroke({ color: rimColor, width: 3.2 });
+      g.poly(regularPolygon(x, y, r * 0.62, 6, -time * 0.7), true).fill({
+        color: fillColor,
+        alpha: 0.94,
+      });
+      g.circle(x, y, r * (0.34 + telegraphPulse * 0.08)).fill({
+        color: PALETTE.amberBright,
+        alpha: 0.98,
+      });
+      break;
+    }
+
+    case "boss_singularity": {
+      // Warped accretion halo
+      g.ellipse(x, y, r + 26, r * 0.68).stroke({ color: fillColor, width: 2.4, alpha: 0.65 });
+      g.circle(x, y, r + 16).stroke({
+        color: rimColor,
+        width: 1.5,
+        alpha: 0.45,
+      });
+      // Abyssal event horizon core
+      g.circle(x, y, r)
+        .fill({ color: 0x05020b, alpha: 0.98 })
+        .stroke({ color: rimColor, width: 3.4 });
+      g.circle(x, y, r * (0.76 + telegraphPulse * 0.06)).stroke({
+        color: PALETTE.white,
+        width: 1.8,
+        alpha: 0.92,
+      });
+      // Orbiting lensing shards
+      const shards = 4 + enemy.phase;
+      for (let i = 0; i < shards; i += 1) {
+        const a = time * (1.2 + enemy.phase * 0.2) + (i / shards) * Math.PI * 2;
+        const sx = x + Math.cos(a) * (r + 18);
+        const sy = y + Math.sin(a) * (r + 14);
+        g.poly(regularPolygon(sx, sy, 7, 3, a + Math.PI * 0.5), true).fill({
+          color: i % 2 === 0 ? PALETTE.cyanBright : rimColor,
+          alpha: 0.95,
+        });
+      }
+      g.circle(x, y, r * 0.28).fill({ color: fillColor, alpha: 0.85 });
+      break;
+    }
+  }
+
+  // Boss or enemy shield ring
+  if (enemy.shield > 0) {
+    g.poly(regularPolygon(x, y, r + 7, 6, -time * 0.8), true).stroke({
+      color: PALETTE.cyanBright,
+      width: 2.2,
+      alpha: 0.78,
+    });
+  }
+
+  // Status badges: Fracture (cracked violet ring), Scorch (amber ember pips), Stasis (frozen cyan hex)
+  if (enemy.statuses.fracture > 0) {
+    const fr = r + 5;
+    const pts: number[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      const a = (i / 10) * Math.PI * 2;
+      const rad = i % 2 === 0 ? fr + 3 : fr - 2;
+      pts.push(x + Math.cos(a) * rad, y + Math.sin(a) * rad);
+    }
+    g.poly(pts, true).stroke({ color: PALETTE.violetCore, width: 1.8, alpha: 0.9 });
+  }
+
+  if (enemy.statuses.stasis > 0) {
+    g.poly(regularPolygon(x, y, r + 9, 6, 0), true)
+      .fill({ color: PALETTE.cyanBright, alpha: 0.14 })
+      .stroke({ color: PALETTE.cyanBright, width: 2, alpha: 0.92 });
+  }
+
+  if (enemy.statuses.scorch > 0) {
+    const count = Math.min(6, Math.max(1, enemy.statuses.scorchStacks));
+    for (let i = 0; i < count; i += 1) {
+      const a = time * 3.8 + (i / count) * Math.PI * 2;
+      const ex = x + Math.cos(a) * (r + 4);
+      const ey = y + Math.sin(a) * (r + 4) - ((time * 18 + i * 5) % 8);
+      g.circle(ex, ey, 2.7).fill({ color: PALETTE.amberCore, alpha: 0.95 });
+    }
+  }
+
+  // Health bar + boss phase pips
+  const barW = enemy.isBoss ? Math.max(96, r * 2.4) : Math.max(34, r * 1.9);
+  const barH = enemy.isBoss ? 7 : 4.5;
+  const bx = x - barW * 0.5;
+  const by = y - r - (enemy.isBoss ? 28 : 16);
+  const ratio = enemy.maxHp > 0 ? Math.max(0, Math.min(1, enemy.hp / enemy.maxHp)) : 0;
+
+  hpG.roundRect(bx - 1, by - 1, barW + 2, barH + 2, 2.5).fill({
+    color: PALETTE.obsidianDeep,
+    alpha: 0.85,
+  });
+  if (ratio > 0) {
+    hpG.roundRect(bx, by, barW * ratio, barH, 2).fill({
+      color: enemy.isBoss ? rimColor : enemy.isElite ? PALETTE.gold : baseColor,
+      alpha: 0.95,
+    });
+  }
+  if (enemy.shield > 0) {
+    const shieldRatio = Math.min(1, enemy.shield / Math.max(1, enemy.maxHp * 0.4));
+    hpG.roundRect(bx, by - 3.5, barW * shieldRatio, 2.2, 1).fill({
+      color: PALETTE.cyanBright,
+      alpha: 0.92,
+    });
+  }
+
+  if (enemy.isBoss) {
+    const maxPhases = 3;
+    for (let i = 0; i < maxPhases; i += 1) {
+      const px = bx + barW * 0.5 + (i - 1) * 12;
+      const py = by - 9;
+      const active = i < 4 - enemy.phase;
+      hpG
+        .poly([px, py - 4, px + 4, py, px, py + 4, px - 4, py], true)
+        .fill({ color: active ? PALETTE.amberBright : PALETTE.obsidianLight, alpha: 0.95 })
+        .stroke({ color: active ? PALETTE.white : PALETTE.slateText, width: 1 });
+    }
+  }
+}

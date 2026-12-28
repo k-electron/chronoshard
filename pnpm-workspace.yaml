@@ -1,0 +1,5 @@
+onlyBuiltDependencies:
+  - "@ast-grep/cli"
+  - "@biomejs/biome"
+  - "esbuild"
+  - "workerd"
