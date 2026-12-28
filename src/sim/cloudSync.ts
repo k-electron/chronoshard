@@ -1,4 +1,5 @@
 import { ASPECT_ORDER, SANCTUM_UPGRADE_ORDER } from "./content/aspects";
+import { mergeRunHistories } from "./runHistory";
 import { type StorageLike, migrateSave, validateSave } from "./save";
 import type { AspectId, SanctumSave, SanctumUpgradeId } from "./types";
 
@@ -354,6 +355,7 @@ export function mergeSavesSmart(local: SanctumSave, remote: SanctumSave): Sanctu
     tutorialCompleted: local.tutorialCompleted || remote.tutorialCompleted,
     dismissedHints: hints,
     settings: { ...local.settings },
+    runHistory: mergeRunHistories(local.runHistory, remote.runHistory),
   };
 
   return migrateSave(mergedRaw);

@@ -108,6 +108,7 @@ export function renderTitleScreenHtml(
     revision: 0,
     message: null,
   },
+  pwaInstallAvailable = false,
 ): string {
   const aspect = getAspectDef(save.selectedAspect);
   const bindings = resolveKeyBindings(save.settings.keyBindings);
@@ -152,6 +153,11 @@ export function renderTitleScreenHtml(
          </div>
          <div class="cloud-bar-actions">
            ${
+             pwaInstallAvailable
+               ? `<button id="btn-install-pwa" type="button" class="btn btn-amber btn-sm" data-action="install-pwa">Install App</button>`
+               : ""
+           }
+           ${
              cloudStatus.state === "conflict"
                ? `<button type="button" class="btn btn-amber btn-sm" data-action="open-conflict">Resolve</button>`
                : `<button type="button" class="btn btn-ghost btn-sm" data-action="puter-sync" ${cloudStatus.state === "syncing" ? "disabled" : ""}>Sync</button>`
@@ -164,9 +170,16 @@ export function renderTitleScreenHtml(
            <span class="cloud-dot ${escapeHtml(cloudStatus.state)}" aria-hidden="true"></span>
            <span>Guest · <strong>Local Save</strong>${cloudStatus.state === "error" && cloudStatus.message ? ` · <span class="cloud-err-inline">${escapeHtml(cloudStatus.message)}</span>` : ""}</span>
          </div>
-         <button id="btn-puter-signin" type="button" class="btn btn-ghost btn-sm" data-action="puter-signin" ${cloudStatus.state === "loading" ? "disabled" : ""}>
-           ${cloudStatus.state === "loading" ? "Connecting…" : "Sign in with Puter"}
-         </button>
+         <div class="cloud-bar-actions">
+           ${
+             pwaInstallAvailable
+               ? `<button id="btn-install-pwa" type="button" class="btn btn-amber btn-sm" data-action="install-pwa">Install App</button>`
+               : ""
+           }
+           <button id="btn-puter-signin" type="button" class="btn btn-ghost btn-sm" data-action="puter-signin" ${cloudStatus.state === "loading" ? "disabled" : ""}>
+             ${cloudStatus.state === "loading" ? "Connecting…" : "Sign in with Puter"}
+           </button>
+         </div>
        </div>`;
 
   return `
@@ -235,6 +248,9 @@ export function renderTitleScreenHtml(
           </button>
           <button id="btn-open-sanctum" type="button" class="btn btn-ghost" data-action="open-sanctum">
             Sanctum
+          </button>
+          <button id="btn-open-history" type="button" class="btn btn-ghost" data-action="open-history">
+            History
           </button>
           <button id="btn-open-leaderboard" type="button" class="btn btn-ghost" data-action="open-leaderboard">
             Leaderboard
@@ -972,9 +988,10 @@ export function renderSummaryModalHtml(
         </div>
 
         <div class="screen-footer">
-          <div style="display:flex;gap:8px">
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button type="button" class="btn btn-ghost btn-sm" data-action="summary-sanctum">Sanctum</button>
             <button type="button" class="btn btn-ghost btn-sm" data-action="back-title">Title</button>
+            <button id="btn-copy-summary-build" type="button" class="btn btn-ghost btn-sm" data-action="copy-summary-build">Copy Build Card</button>
           </div>
           <button id="btn-play-again" type="button" class="btn btn-primary" data-action="play-again">
             Play Again
@@ -1135,6 +1152,18 @@ export function renderSettingsModalHtml(
               <label class="setting-toggle">
                 <input type="checkbox" data-setting="showPerfHud" ${settings.showPerfHud ? "checked" : ""} />
                 <span>Show Performance HUD (FPS / p95 ms)</span>
+              </label>
+              <label class="setting-toggle">
+                <input type="checkbox" data-setting="postProcessing" ${settings.postProcessing !== false ? "checked" : ""} />
+                <span>Prism Post-FX Shaders (bloom, slow-mo grade, impact aberration)</span>
+              </label>
+              <label class="setting-select-row">
+                <span>Touch Controls</span>
+                <select class="setting-select" data-setting-select="touchControls">
+                  <option value="auto" ${(settings.touchControls ?? "auto") === "auto" ? "selected" : ""}>Auto (Touch Devices)</option>
+                  <option value="on" ${settings.touchControls === "on" ? "selected" : ""}>Always On</option>
+                  <option value="off" ${settings.touchControls === "off" ? "selected" : ""}>Off</option>
+                </select>
               </label>
             </div>
 

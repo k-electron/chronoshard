@@ -1,1 +1,1 @@
-export { AudioEngine } from "./AudioEngine";
+export { AudioEngine, type MusicMode } from "./AudioEngine";

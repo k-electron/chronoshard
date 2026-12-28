@@ -9,6 +9,7 @@ import {
 } from "./content/aspects";
 import { ACTION_ORDER, isValidKeyCode, resolveKeyBindings } from "./inputBindings";
 import { hashSeed } from "./rng";
+import { sanitizeRunHistory } from "./runHistory";
 import type {
   ActionId,
   AspectId,
@@ -19,6 +20,7 @@ import type {
   SanctumSave,
   SanctumUpgradeId,
   ScreenId,
+  TouchControlsMode,
 } from "./types";
 
 export const SAVE_VERSION = 1;
@@ -58,7 +60,13 @@ export const DEFAULT_SETTINGS: GameSettings = {
   highContrastTelegraphs: false,
   showInRunHints: true,
   showPerfHud: false,
+  postProcessing: true,
+  touchControls: "auto",
 };
+
+function sanitizeTouchControlsMode(raw: unknown): TouchControlsMode {
+  return raw === "on" || raw === "off" || raw === "auto" ? raw : "auto";
+}
 
 function sanitizeKeyBindingsPatch(raw: unknown): Partial<Record<ActionId, string>> | undefined {
   if (!isRecord(raw)) return undefined;
@@ -112,6 +120,7 @@ export function createDefaultSave(profileId = "local_default", callsign = "Warde
     tutorialCompleted: false,
     dismissedHints: [],
     settings: { ...DEFAULT_SETTINGS },
+    runHistory: [],
   };
 }
 
@@ -244,9 +253,14 @@ export function migrateSave(raw: unknown): SanctumSave {
         typeof s.showInRunHints === "boolean" ? s.showInRunHints : DEFAULT_SETTINGS.showInRunHints,
       showPerfHud:
         typeof s.showPerfHud === "boolean" ? s.showPerfHud : DEFAULT_SETTINGS.showPerfHud,
+      postProcessing:
+        typeof s.postProcessing === "boolean" ? s.postProcessing : DEFAULT_SETTINGS.postProcessing,
+      touchControls: sanitizeTouchControlsMode(s.touchControls),
       ...(keyBindings ? { keyBindings } : {}),
     };
   }
+
+  base.runHistory = sanitizeRunHistory(raw.runHistory);
 
   return base;
 }
@@ -571,6 +585,14 @@ export function updateSettings(save: SanctumSave, patch: Partial<GameSettings>):
       patch.showInRunHints !== undefined ? patch.showInRunHints : save.settings.showInRunHints,
     showPerfHud:
       patch.showPerfHud !== undefined ? patch.showPerfHud : (save.settings.showPerfHud ?? false),
+    postProcessing:
+      patch.postProcessing !== undefined
+        ? patch.postProcessing
+        : (save.settings.postProcessing ?? true),
+    touchControls:
+      patch.touchControls !== undefined
+        ? sanitizeTouchControlsMode(patch.touchControls)
+        : (save.settings.touchControls ?? "auto"),
     ...(nextBindings ? { keyBindings: nextBindings } : {}),
   };
 }

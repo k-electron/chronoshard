@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import { AudioEngine } from "./audio/index.js";
 import {
   type DailyChallengeInfo,
@@ -26,6 +27,7 @@ import {
   SAFE_RESUME_SCREENS,
   type SyncMeta,
   advanceTutorialStage,
+  appendRunHistory,
   buildCloudEnvelope,
   chooseCardReward,
   chooseEventOption,
@@ -35,12 +37,15 @@ import {
   completeTutorial,
   createDefaultSyncMeta,
   createRun,
+  createRunHistoryEntry,
   createTutorialRun,
+  decodeBuildShareCode,
   evaluateCloudSync,
   exportSaveCode,
   forgePurgeCard,
   forgeRerollRelic,
   forgeUpgradeCard,
+  formatBuildSummaryText,
   formatKeyCodeLabel,
   getAspectLoadoutDef,
   getCardDef,
@@ -77,6 +82,7 @@ import type {
   AspectId,
   AspectLoadoutId,
   GameSettings,
+  RunHistoryEntry,
   RunState,
   SanctumSave,
   SanctumUpgradeId,
@@ -92,6 +98,7 @@ import type {
   ResumableRunInfo,
 } from "./ui/overlays.js";
 import { type SubmitScoreState, UiManager, type UiSnapshot } from "./ui/renderer.js";
+import { TouchControlsOverlay } from "./ui/touchControls.js";
 
 const FIXED_DT = 1 / 60;
 const MAX_REAL_DT = 0.05;
@@ -127,6 +134,12 @@ interface DebugHandle {
   readonly inputDevice: InputDevice;
   readonly dashBinding: string;
   readonly showPerfHud: boolean;
+  readonly postFxActive: boolean;
+  readonly touchControlsVisible: boolean;
+  readonly historyOpen: boolean;
+  readonly historyCount: number;
+  readonly audioAct: number;
+  readonly audioBossPhase: number;
   readonly playerPos: { readonly x: number; readonly y: number } | null;
   readonly enemyCount: number;
   readonly enemies: readonly {
@@ -278,9 +291,22 @@ async function bootstrap(): Promise<void> {
   let autosaveTimer: number | null = null;
   let cloudSyncInFlight = false;
 
+  let historyOpen = false;
+  let selectedHistoryId: string | null = null;
+  let historySeedError: string | null = null;
+  let lastCompletedHistoryEntry: RunHistoryEntry | null = null;
+
+  type InstallPromptEvent = Event & {
+    prompt(): Promise<void>;
+    userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+  };
+  let deferredInstallPrompt: InstallPromptEvent | null = null;
+  let pwaInstallAvailable = false;
+
   const isAnyModalOpen = (): boolean =>
     paused ||
     leaderboardOpen ||
+    historyOpen ||
     codexOpen ||
     settingsOpen ||
     cloudConflictOpen ||
@@ -311,6 +337,8 @@ async function bootstrap(): Promise<void> {
     };
   };
 
+  let touchControls: TouchControlsOverlay | null = null;
+
   const applyAllSettings = (): void => {
     audio.setVolumes(
       save.settings.masterVolume,
@@ -322,10 +350,33 @@ async function bootstrap(): Promise<void> {
         screenShake: save.settings.screenShake,
         reduceFlashes: save.settings.reduceFlashes,
         highContrastTelegraphs: save.settings.highContrastTelegraphs,
+        postProcessing: save.settings.postProcessing !== false,
       });
     }
+    touchControls?.setMode(save.settings.touchControls ?? "auto");
   };
   applyAllSettings();
+
+  const onVisibilityChange = (): void => {
+    audio.handleVisibilityChange(document.hidden);
+  };
+  document.addEventListener("visibilitychange", onVisibilityChange);
+
+  const onBeforeInstallPrompt = (ev: Event): void => {
+    ev.preventDefault();
+    deferredInstallPrompt = ev as InstallPromptEvent;
+    pwaInstallAvailable = true;
+    syncUi(true);
+  };
+  const onAppInstalled = (): void => {
+    deferredInstallPrompt = null;
+    pwaInstallAvailable = false;
+    syncUi(true);
+  };
+
+  if ("serviceWorker" in navigator && import.meta.env.PROD) {
+    void navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
 
   const unlockAudioOnce = (): void => {
     audio.unlock();
@@ -373,6 +424,12 @@ async function bootstrap(): Promise<void> {
         syncUi(true);
         return;
       }
+      if (historyOpen) {
+        historyOpen = false;
+        historySeedError = null;
+        syncUi(true);
+        return;
+      }
       if (screen !== "title" && screen !== "sanctum" && screen !== "summary") {
         paused = !paused;
         input.clearAll();
@@ -389,6 +446,7 @@ async function bootstrap(): Promise<void> {
         rebindingAction = null;
         settingsOpen = false;
         deckView = null;
+        historyOpen = false;
         input.clearAll();
       }
       syncUi(true);
@@ -403,6 +461,7 @@ async function bootstrap(): Promise<void> {
         rebindingAction = null;
         codexOpen = false;
         settingsOpen = false;
+        historyOpen = false;
         input.clearAll();
       }
       syncUi(true);
@@ -467,6 +526,10 @@ async function bootstrap(): Promise<void> {
     rebindMessage,
     inputDevice,
     perfText,
+    historyOpen,
+    selectedHistoryId,
+    historySeedError,
+    pwaInstallAvailable,
   });
 
   const isPuterSyncEnabled = (): boolean =>
@@ -679,6 +742,14 @@ async function bootstrap(): Promise<void> {
     if (!run || !run.summary || recordedCurrentSummary || run.mode === "tutorial") return;
     recordedCurrentSummary = true;
     recordRunResult(save, run.summary);
+    lastCompletedHistoryEntry = createRunHistoryEntry(
+      run,
+      run.summary,
+      generateSaveId(),
+      new Date().toISOString(),
+    );
+    appendRunHistory(save, lastCompletedHistoryEntry);
+    selectedHistoryId = lastCompletedHistoryEntry.id;
     persistSave(save, storage);
     clearActiveRunBoundary();
     schedulePuterAutosave();
@@ -725,6 +796,8 @@ async function bootstrap(): Promise<void> {
     rebindMessage = null;
     paused = false;
     leaderboardOpen = false;
+    historyOpen = false;
+    historySeedError = null;
     codexOpen = false;
     settingsOpen = false;
     cloudConflictOpen = false;
@@ -736,6 +809,42 @@ async function bootstrap(): Promise<void> {
     if (backend !== "error") {
       renderer.clearVfx();
     }
+  };
+
+  const startSeededBuildRun = (spec: {
+    seed: number;
+    aspect?: AspectId;
+    loadout?: AspectLoadoutId;
+    ascension?: number;
+  }): void => {
+    audio.unlock();
+    audio.playUiClick();
+    lastRunMode = "standard";
+    closeAllModals();
+    clearTransientVfx();
+    recordedCurrentSummary = false;
+    tutorialCompletionHandled = false;
+    tutorialBonusGranted = false;
+    onboardingDismissed = false;
+    forgeTab = "upgrade";
+    submitState = { status: "idle", message: "" };
+    lastCompletedHistoryEntry = null;
+    input.clearAll();
+    input.setSelectedSlot(null);
+
+    run = createRun({
+      mode: "standard",
+      seed: spec.seed >>> 0,
+      aspect: spec.aspect ?? save.selectedAspect,
+      loadout: spec.loadout,
+      ascension: spec.ascension ?? save.selectedAscension,
+      save,
+      startTimeMs: Date.now(),
+    });
+    screen = run.screen;
+    saveActiveRunBoundary(run);
+    ui.showToast(`Seeded run started (${spec.seed.toString(16).toUpperCase()}).`, "success");
+    syncUi(true);
   };
 
   const startNewRun = (mode: "standard" | "daily"): void => {
@@ -1003,6 +1112,108 @@ async function bootstrap(): Promise<void> {
     onRefreshLeaderboard: () => {
       audio.playUiClick();
       void loadLeaderboardData(leaderboardMode);
+    },
+    onOpenHistory: () => {
+      audio.unlock();
+      audio.playUiClick();
+      if (input.isCapturingRebind()) input.cancelRebindCapture();
+      rebindingAction = null;
+      rebindMessage = null;
+      codexOpen = false;
+      settingsOpen = false;
+      deckView = null;
+      leaderboardOpen = false;
+      historySeedError = null;
+      const list = save.runHistory ?? [];
+      if (!selectedHistoryId || !list.some((h) => h.id === selectedHistoryId)) {
+        selectedHistoryId = list[0]?.id ?? null;
+      }
+      historyOpen = true;
+      input.clearAll();
+      syncUi(true);
+    },
+    onCloseHistory: () => {
+      audio.playUiClick();
+      historyOpen = false;
+      historySeedError = null;
+      syncUi(true);
+    },
+    onSelectHistory: (id) => {
+      audio.playUiClick();
+      selectedHistoryId = id;
+      historySeedError = null;
+      syncUi(true);
+    },
+    onCopyBuildCard: () => {
+      const list = save.runHistory ?? [];
+      const entry = list.find((h) => h.id === selectedHistoryId) ?? list[0] ?? null;
+      if (!entry) return;
+      const text = formatBuildSummaryText(entry);
+      audio.playUiClick();
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(text).catch(() => {});
+      }
+      ui.showToast("Build card copied!", "success");
+    },
+    onCopySummaryBuild: () => {
+      const entry =
+        lastCompletedHistoryEntry ??
+        (run?.summary
+          ? createRunHistoryEntry(run, run.summary, "summary", new Date().toISOString())
+          : null);
+      if (!entry) return;
+      const text = formatBuildSummaryText(entry);
+      audio.playUiClick();
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(text).catch(() => {});
+      }
+      ui.showToast("Build card copied!", "success");
+    },
+    onLaunchSeededBuild: (raw) => {
+      const decoded = decodeBuildShareCode(raw);
+      if (!decoded.ok) {
+        historySeedError = decoded.error;
+        audio.playUiClick();
+        syncUi(true);
+        return;
+      }
+      historySeedError = null;
+      startSeededBuildRun({
+        seed: decoded.seed,
+        aspect: decoded.aspect,
+        loadout: decoded.loadout,
+        ascension: decoded.ascension,
+      });
+    },
+    onReplayHistorySeed: () => {
+      const list = save.runHistory ?? [];
+      const entry = list.find((h) => h.id === selectedHistoryId) ?? list[0] ?? null;
+      if (!entry) return;
+      startSeededBuildRun({
+        seed: entry.seed,
+        aspect: entry.aspect,
+        loadout: entry.loadout,
+        ascension: entry.ascension,
+      });
+    },
+    onInstallPwa: () => {
+      audio.unlock();
+      audio.playUiClick();
+      if (!deferredInstallPrompt) return;
+      const promptEv = deferredInstallPrompt;
+      deferredInstallPrompt = null;
+      pwaInstallAvailable = false;
+      void promptEv
+        .prompt()
+        .then(() => promptEv.userChoice)
+        .then((choice) => {
+          if (choice.outcome === "accepted") {
+            ui.showToast("CHRONOSHARD installed!", "success");
+          }
+        })
+        .catch(() => {})
+        .finally(() => syncUi(true));
+      syncUi(true);
     },
     onToggleMute: () => {
       audio.unlock();
@@ -1478,6 +1689,27 @@ async function bootstrap(): Promise<void> {
     onPlayAgain: () => startNewRun(lastRunMode),
   });
 
+  touchControls = new TouchControlsOverlay(uiRoot, {
+    onMove: (x, y) => input.setVirtualMove(x, y),
+    onAim: (x, y, active) => input.setVirtualAim(x, y, active),
+    onDash: () => {
+      audio.unlock();
+      input.triggerVirtualDash();
+    },
+    onFire: () => {
+      audio.unlock();
+      input.triggerVirtualFire();
+    },
+    onCycle: () => {
+      audio.unlock();
+      input.triggerVirtualCycle();
+    },
+  });
+  touchControls.setMode(save.settings.touchControls ?? "auto");
+
+  window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+  window.addEventListener("appinstalled", onAppInstalled);
+
   function claimCard(currentRun: RunState, cardUid: string): boolean {
     return chooseCardReward(currentRun, cardUid);
   }
@@ -1575,6 +1807,24 @@ async function bootstrap(): Promise<void> {
     get showPerfHud() {
       return Boolean(save.settings.showPerfHud);
     },
+    get postFxActive() {
+      return backend === "error" ? false : renderer.isPostFxActive();
+    },
+    get touchControlsVisible() {
+      return touchControls ? touchControls.isVisible() : false;
+    },
+    get historyOpen() {
+      return historyOpen;
+    },
+    get historyCount() {
+      return save.runHistory?.length ?? 0;
+    },
+    get audioAct() {
+      return audio.getMusicState().act;
+    },
+    get audioBossPhase() {
+      return audio.getMusicState().bossPhase;
+    },
     get playerPos() {
       return run?.arena ? { x: run.arena.player.x, y: run.arena.player.y } : null;
     },
@@ -1657,17 +1907,46 @@ async function bootstrap(): Promise<void> {
       tutorialDone: save.tutorialCompleted,
       codexOpen,
       settingsOpen,
+      historyOpen,
       deckOpen: deckView !== null,
       conflictOpen: cloudConflictOpen,
       hasResumableRun: resumableRun !== null,
       cloudState: cloudStatus.state,
       dashBinding: resolveKeyBindings(save.settings.keyBindings).dash,
+      postFxActive: backend === "error" ? false : renderer.isPostFxActive(),
+      touchControlsVisible: touchControls ? touchControls.isVisible() : false,
       paused,
       errorCount: runtimeErrors.length,
     });
 
   // Initial render + async Daily Challenge load
   syncUi(true);
+
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const rawBuildOrSeed = params.get("build") ?? params.get("seed");
+    if (rawBuildOrSeed && rawBuildOrSeed.trim().length > 0) {
+      const decoded = decodeBuildShareCode(rawBuildOrSeed);
+      if (decoded.ok) {
+        startSeededBuildRun({
+          seed: decoded.seed,
+          aspect: decoded.aspect,
+          loadout: decoded.loadout,
+          ascension: decoded.ascension,
+        });
+        params.delete("build");
+        params.delete("seed");
+        const remaining = params.toString();
+        const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ""}${window.location.hash}`;
+        window.history.replaceState({}, "", cleanUrl);
+      } else {
+        ui.showToast(decoded.error, "amber", 4000);
+      }
+    }
+  } catch {
+    // Ignore malformed query/history access in restricted contexts
+  }
+
   void fetchDailyChallenge().then((info) => {
     daily = info;
     if (screen === "title") {
@@ -1782,15 +2061,17 @@ async function bootstrap(): Promise<void> {
 
     // Update adaptive music context
     if (screen === "combat" && run?.arena) {
-      const hasBoss = run.arena.enemies.some((e) => e.isBoss && e.hp > 0);
+      const boss = run.arena.enemies.find((e) => e.isBoss && e.hp > 0);
       audio.setMusicContext(
-        run.mode === "tutorial" ? "tutorial" : hasBoss ? "boss" : "combat",
+        run.mode === "tutorial" ? "tutorial" : boss ? "boss" : "combat",
         run.arena.player.comboCount,
+        run.act,
+        boss?.phase ?? 1,
       );
     } else if (screen === "map" || screen === "forge" || screen === "vault" || screen === "event") {
-      audio.setMusicContext("map", 0);
+      audio.setMusicContext("map", 0, run?.act ?? 1, 1);
     } else {
-      audio.setMusicContext("title", 0);
+      audio.setMusicContext("title", 0, 1, 1);
     }
 
     const aim = input.getAimWorld();
@@ -1817,6 +2098,7 @@ async function bootstrap(): Promise<void> {
       perfText = "";
     }
 
+    touchControls?.setCombatVisible(screen === "combat" && run?.arena != null && !isAnyModalOpen());
     syncUi(screenChanged);
     window.requestAnimationFrame(frame);
   };
@@ -1828,7 +2110,11 @@ async function bootstrap(): Promise<void> {
       window.clearTimeout(autosaveTimer);
       autosaveTimer = null;
     }
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+    window.removeEventListener("appinstalled", onAppInstalled);
     input.detach();
+    touchControls?.destroy();
     ui.destroy();
     audio.destroy();
     if (backend !== "error") {

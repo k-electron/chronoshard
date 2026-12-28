@@ -20,6 +20,7 @@ import type {
   SanctumSave,
   SanctumUpgradeId,
   ScreenId,
+  TouchControlsMode,
   VfxEvent,
 } from "../sim/types.js";
 import {
@@ -28,6 +29,7 @@ import {
   type CodexTab,
   renderCodexModalHtml,
 } from "./codex.js";
+import { renderHistoryModalHtml } from "./history.js";
 import type { InputDevice } from "./input.js";
 import {
   type CloudConflictState,
@@ -100,6 +102,10 @@ export interface UiSnapshot {
   rebindMessage: string | null;
   inputDevice: InputDevice;
   perfText: string;
+  historyOpen: boolean;
+  selectedHistoryId: string | null;
+  historySeedError: string | null;
+  pwaInstallAvailable: boolean;
 }
 
 export interface UiActions {
@@ -114,6 +120,14 @@ export interface UiActions {
   onOpenLeaderboard(mode?: "standard" | "daily"): void;
   onCloseLeaderboard(): void;
   onRefreshLeaderboard(): void;
+  onOpenHistory(): void;
+  onCloseHistory(): void;
+  onSelectHistory(id: string): void;
+  onCopyBuildCard(): void;
+  onCopySummaryBuild(): void;
+  onLaunchSeededBuild(raw: string): void;
+  onReplayHistorySeed(): void;
+  onInstallPwa(): void;
   onOpenCodex(): void;
   onCloseCodex(): void;
   onCodexTab(tab: CodexTab): void;
@@ -336,6 +350,7 @@ export class UiManager {
         !inCombat &&
         !snapshot.paused &&
         !snapshot.leaderboardOpen &&
+        !snapshot.historyOpen &&
         !snapshot.codexOpen &&
         !snapshot.settingsOpen &&
         !snapshot.cloudConflict &&
@@ -447,6 +462,16 @@ export class UiManager {
 
   private readonly onChangeBound = (e: Event): void => {
     const target = e.target;
+    if (target instanceof HTMLSelectElement) {
+      const selectKey = target.dataset.settingSelect;
+      if (selectKey === "touchControls") {
+        const val = target.value;
+        if (val === "auto" || val === "on" || val === "off") {
+          this.actions.onUpdateSettings({ touchControls: val as TouchControlsMode });
+        }
+      }
+      return;
+    }
     if (!(target instanceof HTMLInputElement)) return;
     const key = target.dataset.setting;
     if (!key || target.type !== "checkbox") return;
@@ -540,6 +565,34 @@ export class UiManager {
       }
       case "lb-refresh":
         this.actions.onRefreshLeaderboard();
+        break;
+      case "open-history":
+        this.actions.onOpenHistory();
+        break;
+      case "close-history":
+        this.actions.onCloseHistory();
+        break;
+      case "select-history": {
+        const id = actionEl.dataset.historyId;
+        if (id) this.actions.onSelectHistory(id);
+        break;
+      }
+      case "copy-build":
+        this.actions.onCopyBuildCard();
+        break;
+      case "copy-summary-build":
+        this.actions.onCopySummaryBuild();
+        break;
+      case "launch-seeded-build": {
+        const input = this.modalContainer.querySelector<HTMLInputElement>("#history-seed-input");
+        this.actions.onLaunchSeededBuild(input?.value ?? "");
+        break;
+      }
+      case "replay-history-seed":
+        this.actions.onReplayHistorySeed();
+        break;
+      case "install-pwa":
+        this.actions.onInstallPwa();
         break;
       case "toggle-mute":
         this.actions.onToggleMute();
@@ -992,7 +1045,10 @@ export class UiManager {
             : slotLabels.join("/");
       refs.dashKeyEl.textContent = dashGlyph;
       refs.cycleKeyEl.textContent = cycleGlyph;
-      refs.hintEl.innerHTML = `
+      refs.hintEl.innerHTML =
+        snapshot.inputDevice === "touch"
+          ? ""
+          : `
         <span><span class="kbd">${escapeHtml(moveGlyph)}</span> move</span>
         <span><span class="kbd">${escapeHtml(dashGlyph)}</span> dash</span>
         <span><span class="kbd">${escapeHtml(castGlyph)}</span> cast</span>
@@ -1001,14 +1057,16 @@ export class UiManager {
       `;
     }
 
-    // Onboarding hint hidden in tutorial (Tutorial Briefing Bar takes its place)
+    // Onboarding hint hidden in tutorial and on touch devices
+    const isTouch = snapshot.inputDevice === "touch";
     const showHint =
+      !isTouch &&
       run.mode !== "tutorial" &&
       snapshot.save.settings.showInRunHints &&
       run.floor <= 1 &&
       !snapshot.onboardingDismissed;
     refs.hintEl.classList.toggle("fade-out", !showHint);
-    refs.hintEl.classList.toggle("hidden", run.mode === "tutorial" || run.floor > 1);
+    refs.hintEl.classList.toggle("hidden", isTouch || run.mode === "tutorial" || run.floor > 1);
 
     // Boss Health Bar
     const boss = arena.enemies.find((e) => e.isBoss && e.hp > 0);
@@ -1197,7 +1255,7 @@ export class UiManager {
         const resKey = snapshot.resumableRun
           ? `${snapshot.resumableRun.act}-${snapshot.resumableRun.floor}:${Math.ceil(snapshot.resumableRun.hp)}`
           : "none";
-        return `title:${snapshot.save.selectedAspect}:${snapshot.save.selectedAscension}:${snapshot.save.chronodust}:${snapshot.save.tutorialCompleted}:${snapshot.save.totalRuns}:${snapshot.controlsOpen}:${snapshot.daily?.date ?? ""}:${snapshot.daily?.modifierName ?? ""}:${snapshot.backend}:${resKey}:${cloudKey}:${JSON.stringify(snapshot.save.settings.keyBindings ?? {})}`;
+        return `title:${snapshot.save.selectedAspect}:${snapshot.save.selectedAscension}:${snapshot.save.chronodust}:${snapshot.save.tutorialCompleted}:${snapshot.save.totalRuns}:${snapshot.controlsOpen}:${snapshot.daily?.date ?? ""}:${snapshot.daily?.modifierName ?? ""}:${snapshot.backend}:${resKey}:${cloudKey}:${snapshot.pwaInstallAvailable}:${JSON.stringify(snapshot.save.settings.keyBindings ?? {})}`;
       }
       case "sanctum":
         return `sanctum:${snapshot.save.chronodust}:${snapshot.save.selectedAspect}:${snapshot.save.selectedAscension}:${snapshot.save.unlockedAspects.join(",")}:${snapshot.save.unlockedLoadouts.join(",")}:${JSON.stringify(snapshot.save.selectedLoadouts)}:${JSON.stringify(snapshot.save.upgrades)}:${snapshot.save.callsign}:${snapshot.exportedSaveCode.length}:${cloudKey}`;
@@ -1235,7 +1293,7 @@ export class UiManager {
     }
     if (snapshot.settingsOpen) {
       const s = snapshot.save.settings;
-      return `settings:${s.reduceFlashes}:${s.highContrastTelegraphs}:${s.showInRunHints}:${Boolean(s.showPerfHud)}:${JSON.stringify(s.keyBindings ?? {})}:${snapshot.rebindingAction ?? ""}:${snapshot.rebindMessage ?? ""}`;
+      return `settings:${s.reduceFlashes}:${s.highContrastTelegraphs}:${s.showInRunHints}:${Boolean(s.showPerfHud)}:${s.postProcessing !== false}:${s.touchControls ?? "auto"}:${JSON.stringify(s.keyBindings ?? {})}:${snapshot.rebindingAction ?? ""}:${snapshot.rebindMessage ?? ""}`;
     }
     if (snapshot.deckView) {
       const r = snapshot.run;
@@ -1249,6 +1307,9 @@ export class UiManager {
               : (r.arena?.exhaustPile.length ?? 0)
         : 0;
       return `deck:${snapshot.deckView}:${count}`;
+    }
+    if (snapshot.historyOpen) {
+      return `history:${snapshot.save.runHistory?.length ?? 0}:${snapshot.selectedHistoryId ?? ""}:${snapshot.historySeedError ?? ""}`;
     }
     if (snapshot.leaderboardOpen) {
       return `lb:${snapshot.leaderboardMode}:${snapshot.leaderboardLoading}:${snapshot.leaderboardError ?? ""}:${snapshot.leaderboardEntries.length}`;
@@ -1277,6 +1338,7 @@ export class UiManager {
           snapshot.backend,
           snapshot.resumableRun,
           snapshot.cloudStatus,
+          snapshot.pwaInstallAvailable,
         );
         break;
       case "sanctum":
@@ -1341,6 +1403,14 @@ export class UiManager {
               ? (r.arena?.discardPile ?? [])
               : (r.arena?.exhaustPile ?? []);
       this.modalContainer.innerHTML = renderDeckModalHtml(snapshot.deckView, cards);
+      return;
+    }
+    if (snapshot.historyOpen) {
+      this.modalContainer.innerHTML = renderHistoryModalHtml(
+        snapshot.save.runHistory ?? [],
+        snapshot.selectedHistoryId,
+        snapshot.historySeedError,
+      );
       return;
     }
     if (snapshot.leaderboardOpen) {

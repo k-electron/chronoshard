@@ -11,26 +11,53 @@ const MAX_FILTER_HZ = 18000;
 
 export type MusicMode = "title" | "map" | "combat" | "boss" | "tutorial";
 
-// D-minor / F-Lydian crystalline arpeggio palette (Hz)
-const ARP_TITLE = [293.66, 349.23, 440.0, 523.25, 440.0, 349.23, 329.63, 261.63];
-const ARP_COMBAT = [293.66, 440.0, 349.23, 523.25, 587.33, 523.25, 440.0, 329.63];
-const ARP_BOSS = [293.66, 311.13, 440.0, 587.33, 466.16, 440.0, 311.13, 233.08];
-const BASS_ROOTS = [73.42, 73.42, 58.27, 65.41]; // D2, D2, Bb1, C2
+// Act-specific modal palettes (Hz)
+// Act 1 — D Dorian (crystalline arpeggio)
+const ARP_ACT1 = [293.66, 349.23, 440.0, 523.25, 493.88, 440.0, 392.0, 329.63];
+const BASS_ACT1 = [73.42, 73.42, 65.41, 98.0]; // D2, D2, C2, G2
+// Act 2 — C Phrygian Dominant (molten furnace pulse)
+const ARP_ACT2 = [261.63, 277.18, 329.63, 392.0, 415.3, 392.0, 329.63, 277.18];
+const BASS_ACT2 = [65.41, 65.41, 69.3, 58.27]; // C2, C2, Db2, Bb1
+// Act 3 — F# Lydian (cosmic pulse)
+const ARP_ACT3 = [369.99, 466.16, 523.25, 554.37, 622.25, 554.37, 523.25, 415.3];
+const BASS_ACT3 = [92.5, 92.5, 103.83, 77.78]; // F#2, F#2, G#2, D#2
+
+const ACT_MOTIFS: Record<
+  1 | 2 | 3,
+  { arp: readonly number[]; bass: readonly number[]; drone: readonly [number, number, number] }
+> = {
+  1: { arp: ARP_ACT1, bass: BASS_ACT1, drone: [146.83, 220.0, 73.42] },
+  2: { arp: ARP_ACT2, bass: BASS_ACT2, drone: [130.81, 196.0, 65.41] },
+  3: { arp: ARP_ACT3, bass: BASS_ACT3, drone: [185.0, 277.18, 92.5] },
+};
+
+const SFX_VARIATIONS: ReadonlyArray<{ pitch: number; gain: number }> = [
+  { pitch: 0.95, gain: 0.93 },
+  { pitch: 0.99, gain: 1.05 },
+  { pitch: 1.03, gain: 0.96 },
+  { pitch: 1.06, gain: 1.01 },
+];
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
 
+function clampAct(act: number): 1 | 2 | 3 {
+  const rounded = Math.round(clamp(act, 1, 3));
+  return rounded === 2 ? 2 : rounded === 3 ? 3 : 1;
+}
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private musicDuckGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
   private ambientGain: GainNode | null = null;
   private uiGain: GainNode | null = null;
   private sfxLowpass: BiquadFilterNode | null = null;
   private musicLowpass: BiquadFilterNode | null = null;
-  private compressor: DynamicsCompressorNode | null = null;
+  private masterLimiter: DynamicsCompressorNode | null = null;
   private ambientOscA: OscillatorNode | null = null;
   private ambientOscB: OscillatorNode | null = null;
   private ambientOscSub: OscillatorNode | null = null;
@@ -42,13 +69,22 @@ export class AudioEngine {
   private sfxVolume = 0.85;
   private timeScale = TIME_SCALE_SLOW;
   private musicMode: MusicMode = "title";
-  private musicCombo = 0;
+  private musicAct: 1 | 2 | 3 = 1;
+  private bossPhase = 1;
+  private pendingMode: MusicMode | null = null;
+  private pendingAct: (1 | 2 | 3) | null = null;
+  private smoothedIntensity = 0;
+  private intensityTier = 0;
+  private lastContextAtMs = 0;
+  private lastMusicFilterHz = 0;
   private destroyed = false;
 
   // Lookahead music scheduler state
   private musicTimer: number | null = null;
+  private duckResetTimer: number | null = null;
   private nextStepTime = 0;
   private stepIndex = 0;
+  private lastVariationIdx = -1;
 
   // Cooldown timestamps (in ms via performance.now) to prevent audio spam
   private lastHitAt = 0;
@@ -81,33 +117,29 @@ export class AudioEngine {
   }
 
   private buildGraph(ctx: AudioContext): void {
-    const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.value = -10;
-    compressor.knee.value = 18;
-    compressor.ratio.value = 6;
-    compressor.attack.value = 0.004;
-    compressor.release.value = 0.16;
-    compressor.connect(ctx.destination);
+    // Master safety limiter (-1.5 dBFS threshold, fast attack)
+    const masterLimiter = ctx.createDynamicsCompressor();
+    masterLimiter.threshold.value = -1.5;
+    masterLimiter.knee.value = 6;
+    masterLimiter.ratio.value = 12;
+    masterLimiter.attack.value = 0.002;
+    masterLimiter.release.value = 0.12;
+    masterLimiter.connect(ctx.destination);
 
     const masterGain = ctx.createGain();
     masterGain.gain.value = this.muted ? 0 : this.masterVolume * this.masterVolume;
-    masterGain.connect(compressor);
+    masterGain.connect(masterLimiter);
 
-    const sfxLowpass = ctx.createBiquadFilter();
-    sfxLowpass.type = "lowpass";
-    sfxLowpass.frequency.value = this.targetFilterFreq(this.timeScale);
-    sfxLowpass.Q.value = 0.9;
-    sfxLowpass.connect(masterGain);
+    // Dedicated music duck bus so ducking never overwrites the player's music slider
+    const musicDuckGain = ctx.createGain();
+    musicDuckGain.gain.value = 1.0;
+    musicDuckGain.connect(masterGain);
 
     const musicLowpass = ctx.createBiquadFilter();
     musicLowpass.type = "lowpass";
     musicLowpass.frequency.value = 1400;
     musicLowpass.Q.value = 0.7;
-    musicLowpass.connect(masterGain);
-
-    const sfxGain = ctx.createGain();
-    sfxGain.gain.value = this.sfxVolume * this.sfxVolume;
-    sfxGain.connect(sfxLowpass);
+    musicLowpass.connect(musicDuckGain);
 
     const musicGain = ctx.createGain();
     musicGain.gain.value = this.musicVolume * this.musicVolume * 0.42;
@@ -117,18 +149,30 @@ export class AudioEngine {
     ambientGain.gain.value = 0.095;
     ambientGain.connect(musicGain);
 
+    const sfxLowpass = ctx.createBiquadFilter();
+    sfxLowpass.type = "lowpass";
+    sfxLowpass.frequency.value = this.targetFilterFreq(this.timeScale);
+    sfxLowpass.Q.value = 0.9;
+    sfxLowpass.connect(masterGain);
+
+    const sfxGain = ctx.createGain();
+    sfxGain.gain.value = this.sfxVolume * this.sfxVolume;
+    sfxGain.connect(sfxLowpass);
+
     const uiGain = ctx.createGain();
     uiGain.gain.value = 0.55 * this.sfxVolume * this.sfxVolume;
     uiGain.connect(masterGain);
 
-    this.compressor = compressor;
+    this.masterLimiter = masterLimiter;
     this.masterGain = masterGain;
-    this.sfxLowpass = sfxLowpass;
+    this.musicDuckGain = musicDuckGain;
     this.musicLowpass = musicLowpass;
-    this.sfxGain = sfxGain;
     this.musicGain = musicGain;
     this.ambientGain = ambientGain;
+    this.sfxLowpass = sfxLowpass;
+    this.sfxGain = sfxGain;
     this.uiGain = uiGain;
+    this.lastMusicFilterHz = 0;
 
     // Shared 1.2s white noise buffer (no per-event allocations)
     const sampleRate = ctx.sampleRate;
@@ -141,9 +185,10 @@ export class AudioEngine {
     this.noiseBuffer = buffer;
 
     // Subtle crystalline obsidian drone (detuned dual-sine + warm sub)
+    const drone = ACT_MOTIFS[this.musicAct].drone;
     const oscA = ctx.createOscillator();
     oscA.type = "sine";
-    oscA.frequency.value = 146.83; // D3
+    oscA.frequency.value = drone[0];
     const gainA = ctx.createGain();
     gainA.gain.value = 0.3;
     oscA.connect(gainA);
@@ -151,7 +196,7 @@ export class AudioEngine {
 
     const oscB = ctx.createOscillator();
     oscB.type = "triangle";
-    oscB.frequency.value = 220.0; // A3
+    oscB.frequency.value = drone[1];
     const gainB = ctx.createGain();
     gainB.gain.value = 0.16;
     oscB.connect(gainB);
@@ -159,7 +204,7 @@ export class AudioEngine {
 
     const oscSub = ctx.createOscillator();
     oscSub.type = "sine";
-    oscSub.frequency.value = 73.42; // D2
+    oscSub.frequency.value = drone[2];
     const gainSub = ctx.createGain();
     gainSub.gain.value = 0.42;
     oscSub.connect(gainSub);
@@ -172,6 +217,8 @@ export class AudioEngine {
     this.ambientOscA = oscA;
     this.ambientOscB = oscB;
     this.ambientOscSub = oscSub;
+    this.updateAmbientDrone();
+    this.updateMusicFilter();
   }
 
   private startSequencer(): void {
@@ -180,6 +227,53 @@ export class AudioEngine {
     this.musicTimer = window.setInterval(() => {
       this.scheduleMusic();
     }, 90);
+  }
+
+  handleVisibilityChange(hidden: boolean): void {
+    if (this.destroyed || hidden || !this.ctx) return;
+    this.nextStepTime = this.ctx.currentTime + 0.08;
+  }
+
+  duckMusic(depthDb = -6, holdSec = 0.08, releaseSec = 0.36): void {
+    if (this.destroyed || !this.ctx || !this.musicDuckGain) return;
+    const targetGain = clamp(10 ** (depthDb / 20), 0.1, 1);
+    const attackSec = 0.015;
+    const safeHold = Math.max(0, holdSec);
+    const safeRelease = Math.max(0.05, releaseSec);
+    const now = this.ctx.currentTime;
+    const holdEnd = now + attackSec + safeHold;
+    const releaseEnd = holdEnd + safeRelease;
+
+    const param = this.musicDuckGain.gain;
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(clamp(param.value, 0.1, 1), now);
+    param.linearRampToValueAtTime(targetGain, now + attackSec);
+    param.setValueAtTime(targetGain, holdEnd);
+    param.linearRampToValueAtTime(1.0, releaseEnd);
+
+    if (this.duckResetTimer !== null) {
+      window.clearTimeout(this.duckResetTimer);
+    }
+    this.duckResetTimer = window.setTimeout(
+      () => {
+        this.duckResetTimer = null;
+        if (!this.destroyed && this.ctx && this.musicDuckGain) {
+          this.musicDuckGain.gain.setValueAtTime(1.0, this.ctx.currentTime);
+        }
+      },
+      Math.ceil((attackSec + safeHold + safeRelease + 0.05) * 1000),
+    );
+  }
+
+  private getStepDuration(): number {
+    if (this.musicMode === "boss") {
+      if (this.bossPhase >= 3) return 0.165;
+      if (this.bossPhase === 2) return 0.19;
+      return 0.22;
+    }
+    if (this.musicMode === "combat") return 0.24;
+    if (this.musicMode === "tutorial") return 0.28;
+    return 0.36;
   }
 
   private scheduleMusic(): void {
@@ -197,53 +291,70 @@ export class AudioEngine {
 
     const lookahead = 0.18;
     const active = this.timeScale > 0.3;
-    const stepDur = this.musicMode === "boss" ? 0.21 : this.musicMode === "combat" ? 0.25 : 0.36;
 
     while (this.nextStepTime < this.ctx.currentTime + lookahead) {
       const idx = this.stepIndex;
-      const bar = Math.floor(idx / 8) % BASS_ROOTS.length;
-      const arp =
-        this.musicMode === "boss" ? ARP_BOSS : this.musicMode === "combat" ? ARP_COMBAT : ARP_TITLE;
 
-      // Arpeggio density responds to time flow & combo
+      // Bar-aligned motif switching on step 0 of each 8-step bar
+      if (idx % 8 === 0) {
+        let switched = false;
+        if (this.pendingMode !== null) {
+          this.musicMode = this.pendingMode;
+          this.pendingMode = null;
+          switched = true;
+        }
+        if (this.pendingAct !== null) {
+          this.musicAct = this.pendingAct;
+          this.pendingAct = null;
+          this.updateAmbientDrone();
+          switched = true;
+        }
+        if (switched) {
+          this.updateMusicFilter();
+        }
+      }
+
+      const stepDur = this.getStepDuration();
+      const motif = ACT_MOTIFS[this.musicAct];
+      const arp = motif.arp;
+      const bassRoots = motif.bass;
+      const bar = Math.floor(idx / 8) % bassRoots.length;
+      const isBoss = this.musicMode === "boss";
+      const isCombat = this.musicMode === "combat";
+
+      // Arpeggio density responds to time flow & mode
       const playArp =
         this.musicMode === "title" || this.musicMode === "map"
           ? idx % 2 === 0
           : active || idx % 2 === 0;
       if (playArp) {
-        const note = arp[idx % arp.length] ?? 293.66;
-        const vol = active ? 0.14 : 0.075;
+        const arpOffset = isBoss && this.bossPhase >= 2 && idx % 4 === 3 ? 2 : 0;
+        const note = arp[(idx + arpOffset) % arp.length] ?? 293.66;
+        const vol = active ? (isBoss ? 0.15 : 0.135) : 0.075;
         this.playToneAt(
           note,
           note * 1.003,
           stepDur * 0.85,
           vol,
-          this.musicMode === "boss" ? "sawtooth" : "triangle",
+          isBoss ? "sawtooth" : "triangle",
           this.musicGain,
           this.nextStepTime,
         );
       }
 
       // Soft clockwork tick in slow-mo tactical mode
-      if (
-        !active &&
-        (this.musicMode === "combat" || this.musicMode === "tutorial") &&
-        idx % 2 === 0
-      ) {
+      if (!active && (isCombat || this.musicMode === "tutorial") && idx % 2 === 0) {
         this.playToneAt(1240, 820, 0.032, 0.045, "sine", this.musicGain, this.nextStepTime);
       }
 
       // Warm sub-bass pulse on beats 0 and 4 (stronger during active combat / boss)
-      if (
-        idx % 4 === 0 &&
-        (this.musicMode === "combat" || this.musicMode === "boss" || idx % 8 === 0)
-      ) {
-        const root = BASS_ROOTS[bar] ?? 73.42;
-        const bassVol = this.musicMode === "boss" ? 0.24 : active ? 0.18 : 0.11;
+      if (idx % 4 === 0 && (isCombat || isBoss || idx % 8 === 0)) {
+        const root = bassRoots[bar] ?? 73.42;
+        const bassVol = isBoss ? 0.23 : active ? 0.18 : 0.11;
         this.playToneAt(
           root,
           root * 0.99,
-          stepDur * 2.2,
+          stepDur * 2.1,
           bassVol,
           "sine",
           this.musicGain,
@@ -251,15 +362,41 @@ export class AudioEngine {
         );
       }
 
-      // High crystalline harmony note on high combo streaks
-      if (this.musicCombo >= 4 && idx % 4 === 2 && active) {
+      // Rhythmic filtered kick/hat percussion layer in Boss Phase 2+ and high-intensity combat
+      const percActive = (isBoss && this.bossPhase >= 2) || (isCombat && this.intensityTier >= 1);
+      if (percActive && (active || isBoss)) {
+        const percScale = active ? 1.0 : 0.55;
+        if (idx % 4 === 0 || (isBoss && this.bossPhase >= 3 && idx % 8 === 6)) {
+          this.playPercussionAt("kick", this.nextStepTime, (isBoss ? 0.2 : 0.15) * percScale);
+        }
+        if ((isBoss && idx % 2 === 1) || (isCombat && idx % 4 === 2)) {
+          this.playPercussionAt("hat", this.nextStepTime, (isBoss ? 0.075 : 0.055) * percScale);
+        }
+      }
+
+      // High crystalline harmony shimmer driven by smoothed hysteresis intensity tier
+      if (this.intensityTier >= 1 && idx % 4 === 2 && active) {
         const shimmer = (arp[(idx + 2) % arp.length] ?? 440) * 2;
         this.playToneAt(
           shimmer,
           shimmer,
           stepDur * 0.7,
-          0.055,
+          0.052,
           "sine",
+          this.musicGain,
+          this.nextStepTime,
+        );
+      }
+
+      // Shimmering octave lead counter-melody in Boss Phase 3
+      if (isBoss && this.bossPhase >= 3 && (active || idx % 2 === 0)) {
+        const counterNote = (arp[(idx + 4) % arp.length] ?? 440) * 2;
+        this.playToneAt(
+          counterNote,
+          counterNote * 1.002,
+          stepDur * 0.68,
+          active ? 0.068 : 0.04,
+          idx % 2 === 0 ? "triangle" : "sine",
           this.musicGain,
           this.nextStepTime,
         );
@@ -270,31 +407,134 @@ export class AudioEngine {
     }
   }
 
+  private playPercussionAt(kind: "kick" | "hat", t0: number, gainPeak: number): void {
+    if (!this.ctx || !this.musicGain) return;
+    if (kind === "kick") {
+      this.playToneAt(135, 42, 0.11, gainPeak, "sine", this.musicGain, t0);
+      return;
+    }
+    if (!this.noiseBuffer) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "highpass";
+    filter.frequency.setValueAtTime(6200, t0);
+    filter.Q.value = 1.0;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(gainPeak, t0 + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.042);
+
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.musicGain);
+    src.start(t0);
+    src.stop(t0 + 0.055);
+  }
+
   private targetFilterFreq(scale: number): number {
     const t = clamp((scale - TIME_SCALE_SLOW) / (1.0 - TIME_SCALE_SLOW), 0, 1);
     // Exponential feel between ~900Hz in slow-mo and ~18000Hz at full speed
     return MIN_FILTER_HZ * (MAX_FILTER_HZ / MIN_FILTER_HZ) ** t;
   }
 
-  setMusicContext(mode: MusicMode, combo = 0): void {
-    this.musicMode = mode;
-    this.musicCombo = Math.max(0, combo);
+  setMusicContext(mode: MusicMode, combo = 0, act = 1, bossPhase = 1): void {
+    const clampedAct = clampAct(act);
+    const clampedPhase = Math.round(clamp(bossPhase, 1, 3));
+    const comboVal = Math.max(0, combo);
+    const nowMs = performance.now();
+    const dt =
+      this.lastContextAtMs > 0 ? clamp((nowMs - this.lastContextAtMs) / 1000, 0.001, 0.5) : 0.25;
+    this.lastContextAtMs = nowMs;
+
+    this.bossPhase = clampedPhase;
+
+    // Smoothed intensity with hysteresis (up > 0.6, down < 0.4) to avoid layer chatter
+    const rawIntensity = mode === "title" || mode === "map" ? 0 : clamp(comboVal / 8, 0, 1);
+    this.smoothedIntensity += (rawIntensity - this.smoothedIntensity) * (1 - Math.exp(-3.0 * dt));
+    if (this.intensityTier < 1 && this.smoothedIntensity > 0.6) {
+      this.intensityTier = 1;
+    } else if (this.intensityTier >= 1 && this.smoothedIntensity < 0.4) {
+      this.intensityTier = 0;
+    }
+
+    const leavingQuiet =
+      (this.musicMode === "title" || this.musicMode === "map") &&
+      (mode === "combat" || mode === "boss");
+    const schedulerStopped = !this.ctx || this.ctx.state !== "running" || this.musicTimer === null;
+    const applyNow = leavingQuiet || this.stepIndex % 8 === 0 || schedulerStopped;
+
+    let actChangedNow = false;
+    if (mode !== this.musicMode) {
+      if (applyNow) {
+        this.musicMode = mode;
+        this.pendingMode = null;
+      } else {
+        this.pendingMode = mode;
+      }
+    } else {
+      this.pendingMode = null;
+    }
+
+    if (clampedAct !== this.musicAct) {
+      if (applyNow) {
+        this.musicAct = clampedAct;
+        this.pendingAct = null;
+        actChangedNow = true;
+      } else {
+        this.pendingAct = clampedAct;
+      }
+    } else {
+      this.pendingAct = null;
+    }
+
+    if (actChangedNow) {
+      this.updateAmbientDrone();
+    }
     this.updateMusicFilter();
+  }
+
+  getMusicState(): {
+    mode: MusicMode;
+    act: number;
+    bossPhase: number;
+    intensityTier: number;
+  } {
+    return {
+      mode: this.musicMode,
+      act: this.musicAct,
+      bossPhase: this.bossPhase,
+      intensityTier: this.intensityTier,
+    };
+  }
+
+  private updateAmbientDrone(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const drone = ACT_MOTIFS[this.musicAct].drone;
+    const pitchMult = 0.88 + 0.16 * clamp((this.timeScale - TIME_SCALE_SLOW) / 0.95, 0, 1);
+    this.ambientOscA?.frequency.setTargetAtTime(drone[0] * pitchMult, now, 0.14);
+    this.ambientOscB?.frequency.setTargetAtTime(drone[1] * pitchMult, now, 0.14);
+    this.ambientOscSub?.frequency.setTargetAtTime(drone[2] * pitchMult, now, 0.14);
   }
 
   private updateMusicFilter(): void {
     if (!this.ctx || !this.musicLowpass) return;
     const base =
       this.musicMode === "boss"
-        ? 3600
+        ? 3400 + (this.bossPhase - 1) * 450
         : this.musicMode === "combat"
           ? 2400
           : this.musicMode === "tutorial"
             ? 1900
             : 1100;
     const flowBoost = clamp((this.timeScale - TIME_SCALE_SLOW) / 0.95, 0, 1);
-    const comboBoost = Math.min(1, this.musicCombo / 8) * 1400;
-    const target = 620 + (base - 620) * (0.35 + flowBoost * 0.65) + comboBoost;
+    const intensityBoost = this.smoothedIntensity * 1400;
+    const target = 620 + (base - 620) * (0.35 + flowBoost * 0.65) + intensityBoost;
+    if (Math.abs(target - this.lastMusicFilterHz) <= 1) return;
+    this.lastMusicFilterHz = target;
     this.musicLowpass.frequency.setTargetAtTime(target, this.ctx.currentTime, 0.14);
   }
 
@@ -305,12 +545,7 @@ export class AudioEngine {
     const targetHz = this.targetFilterFreq(this.timeScale);
     this.sfxLowpass.frequency.setTargetAtTime(targetHz, now, 0.08);
     this.updateMusicFilter();
-
-    // Subtle pitch shift of crystalline ambient drone between slow-mo and kinetic flow
-    const pitchMult = 0.88 + 0.16 * clamp((this.timeScale - TIME_SCALE_SLOW) / 0.95, 0, 1);
-    this.ambientOscA?.frequency.setTargetAtTime(146.83 * pitchMult, now, 0.14);
-    this.ambientOscB?.frequency.setTargetAtTime(220.0 * pitchMult, now, 0.14);
-    this.ambientOscSub?.frequency.setTargetAtTime(73.42 * pitchMult, now, 0.14);
+    this.updateAmbientDrone();
   }
 
   setMuted(muted: boolean): void {
@@ -389,6 +624,7 @@ export class AudioEngine {
           this.playCascade(ev.breakdown.steps.length, ev.breakdown.crit);
           break;
         case "reaction":
+          this.duckMusic(-4.5, 0.06, 0.3);
           this.playReaction(ev.reaction);
           break;
         case "tutorialStep":
@@ -398,6 +634,7 @@ export class AudioEngine {
           this.playTelegraphFire(ev.telegraphType);
           break;
         case "bossPhase":
+          this.duckMusic(-7, 0.12, 0.45);
           this.playBossPhase();
           break;
         case "timeSnap":
@@ -410,6 +647,7 @@ export class AudioEngine {
           this.playPlayerHurt(ev.damage <= 0 && ev.blocked > 0);
           break;
         case "levelClear":
+          this.duckMusic(-5, 0.1, 0.38);
           this.playLevelClear(ev.arenaCleared);
           break;
         case "shockwave":
@@ -515,42 +753,53 @@ export class AudioEngine {
     src.stop(t0 + duration + 0.02);
   }
 
+  private nextVariation(): { pitch: number; gain: number } {
+    const count = SFX_VARIATIONS.length;
+    const offset = 1 + Math.floor(Math.random() * (count - 1));
+    const idx =
+      this.lastVariationIdx < 0
+        ? Math.floor(Math.random() * count)
+        : (this.lastVariationIdx + offset) % count;
+    this.lastVariationIdx = idx;
+    return SFX_VARIATIONS[idx] ?? { pitch: 1, gain: 1 };
+  }
+
   private playCardCast(element: "chrono" | "pyro" | "aegis" | "kinetic"): void {
-    const jitter = 0.94 + Math.random() * 0.12;
+    const { pitch, gain } = this.nextVariation();
     switch (element) {
       case "chrono":
-        this.playTone(520 * jitter, 880 * jitter, 0.14, 0.16, "triangle", this.sfxGain);
-        this.playTone(780 * jitter, 1170 * jitter, 0.12, 0.09, "sine", this.sfxGain, 0.03);
+        this.playTone(520 * pitch, 880 * pitch, 0.14, 0.16 * gain, "triangle", this.sfxGain);
+        this.playTone(780 * pitch, 1170 * pitch, 0.12, 0.09 * gain, "sine", this.sfxGain, 0.03);
         break;
       case "pyro":
-        this.playTone(210 * jitter, 95 * jitter, 0.16, 0.2, "sawtooth", this.sfxGain);
-        this.playNoise(0.18, 2200, 480, 0.14, "bandpass", 1.1);
+        this.playTone(210 * pitch, 95 * pitch, 0.16, 0.2 * gain, "sawtooth", this.sfxGain);
+        this.playNoise(0.18, 2200 * pitch, 480 * pitch, 0.14 * gain, "bandpass", 1.1);
         break;
       case "aegis":
-        this.playTone(330 * jitter, 495 * jitter, 0.2, 0.15, "sine", this.sfxGain);
-        this.playTone(660 * jitter, 660 * jitter, 0.22, 0.09, "triangle", this.sfxGain, 0.02);
+        this.playTone(330 * pitch, 495 * pitch, 0.2, 0.15 * gain, "sine", this.sfxGain);
+        this.playTone(660 * pitch, 660 * pitch, 0.22, 0.09 * gain, "triangle", this.sfxGain, 0.02);
         break;
       case "kinetic":
-        this.playTone(380 * jitter, 190 * jitter, 0.11, 0.16, "triangle", this.sfxGain);
-        this.playNoise(0.09, 3200, 900, 0.1, "highpass", 0.8);
+        this.playTone(380 * pitch, 190 * pitch, 0.11, 0.16 * gain, "triangle", this.sfxGain);
+        this.playNoise(0.09, 3200 * pitch, 900 * pitch, 0.1 * gain, "highpass", 0.8);
         break;
     }
   }
 
   private playHit(crit: boolean, element: "chrono" | "pyro" | "aegis" | "kinetic"): void {
-    const jitter = 0.92 + Math.random() * 0.16;
+    const { pitch, gain } = this.nextVariation();
     const base =
       element === "chrono" ? 640 : element === "pyro" ? 280 : element === "aegis" ? 420 : 340;
     this.playTone(
-      base * jitter,
-      base * 0.55 * jitter,
+      base * pitch,
+      base * 0.55 * pitch,
       0.065,
-      crit ? 0.17 : 0.11,
+      (crit ? 0.17 : 0.11) * gain,
       "triangle",
       this.sfxGain,
     );
     if (crit) {
-      this.playTone(1040 * jitter, 1560 * jitter, 0.13, 0.12, "sine", this.sfxGain, 0.015);
+      this.playTone(1040 * pitch, 1560 * pitch, 0.13, 0.12 * gain, "sine", this.sfxGain, 0.015);
     }
   }
 
@@ -575,15 +824,17 @@ export class AudioEngine {
   }
 
   private playDash(): void {
-    this.playNoise(0.14, 900, 3200, 0.13, "bandpass", 1.4);
-    this.playTone(220, 420, 0.1, 0.08, "sine", this.sfxGain);
+    const { pitch, gain } = this.nextVariation();
+    this.playNoise(0.14, 900 * pitch, 3200 * pitch, 0.13 * gain, "bandpass", 1.4);
+    this.playTone(220 * pitch, 420 * pitch, 0.1, 0.08 * gain, "sine", this.sfxGain);
   }
 
   private playGraze(comboCount: number): void {
+    const { pitch, gain } = this.nextVariation();
     const semitone = Math.min(12, Math.max(0, comboCount - 1));
-    const freq = 740 * 2 ** (semitone / 12);
-    this.playTone(freq, freq * 1.28, 0.12, 0.12, "sine", this.sfxGain);
-    this.playTone(freq * 2, freq * 2.1, 0.09, 0.05, "triangle", this.sfxGain, 0.02);
+    const freq = 740 * 2 ** (semitone / 12) * pitch;
+    this.playTone(freq, freq * 1.28, 0.12, 0.12 * gain, "sine", this.sfxGain);
+    this.playTone(freq * 2, freq * 2.1, 0.09, 0.05 * gain, "triangle", this.sfxGain, 0.02);
   }
 
   private playCascade(stepCount: number, crit: boolean): void {
@@ -643,14 +894,15 @@ export class AudioEngine {
   }
 
   private playPickup(kind: "flux_shard" | "repair_mote" | "gold_coin"): void {
+    const { pitch, gain } = this.nextVariation();
     if (kind === "gold_coin") {
-      this.playTone(988, 1318, 0.09, 0.11, "sine", this.sfxGain);
-      this.playTone(1318, 1568, 0.11, 0.08, "sine", this.sfxGain, 0.045);
+      this.playTone(988 * pitch, 1318 * pitch, 0.09, 0.11 * gain, "sine", this.sfxGain);
+      this.playTone(1318 * pitch, 1568 * pitch, 0.11, 0.08 * gain, "sine", this.sfxGain, 0.045);
     } else if (kind === "repair_mote") {
-      this.playTone(440, 554, 0.1, 0.1, "sine", this.sfxGain);
-      this.playTone(659, 880, 0.15, 0.1, "triangle", this.sfxGain, 0.06);
+      this.playTone(440 * pitch, 554 * pitch, 0.1, 0.1 * gain, "sine", this.sfxGain);
+      this.playTone(659 * pitch, 880 * pitch, 0.15, 0.1 * gain, "triangle", this.sfxGain, 0.06);
     } else {
-      this.playTone(880, 1175, 0.08, 0.085, "sine", this.sfxGain);
+      this.playTone(880 * pitch, 1175 * pitch, 0.08, 0.085 * gain, "sine", this.sfxGain);
     }
   }
 
@@ -778,6 +1030,10 @@ export class AudioEngine {
       window.clearInterval(this.musicTimer);
       this.musicTimer = null;
     }
+    if (this.duckResetTimer !== null) {
+      window.clearTimeout(this.duckResetTimer);
+      this.duckResetTimer = null;
+    }
     try {
       this.ambientOscA?.stop();
       this.ambientOscB?.stop();
@@ -789,13 +1045,14 @@ export class AudioEngine {
     this.ambientOscB = null;
     this.ambientOscSub = null;
     this.masterGain?.disconnect();
+    this.musicDuckGain?.disconnect();
     this.sfxGain?.disconnect();
     this.musicGain?.disconnect();
     this.ambientGain?.disconnect();
     this.uiGain?.disconnect();
     this.sfxLowpass?.disconnect();
     this.musicLowpass?.disconnect();
-    this.compressor?.disconnect();
+    this.masterLimiter?.disconnect();
     this.noiseBuffer = null;
 
     if (this.ctx) {

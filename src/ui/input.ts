@@ -12,7 +12,7 @@ const VIRTUAL_AIM_RANGE = 120;
 const VIRTUAL_AIM_SMOOTH_RATE = 18;
 const POINTER_SWITCH_THRESHOLD_PX = 2;
 
-export type InputDevice = "keyboard" | "gamepad";
+export type InputDevice = "keyboard" | "gamepad" | "touch";
 
 interface BufferedPress {
   readonly at: number;
@@ -62,6 +62,10 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
+function isTouchControlsTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("#touch-controls-layer") !== null;
+}
+
 function isButtonDown(button: GamepadButton | undefined): boolean {
   return Boolean(button && (button.pressed || button.value > 0.5));
 }
@@ -92,6 +96,12 @@ export class InputController {
   private pointerClientX = window.innerWidth * 0.5;
   private pointerClientY = window.innerHeight * 0.5;
   private virtualAimOffset: { x: number; y: number } = { x: 180, y: 0 };
+  private virtualMoveX = 0;
+  private virtualMoveY = 0;
+  private virtualAimX = 0;
+  private virtualAimY = 0;
+  private virtualAimActive = false;
+  private lastVirtualAimMs = 0;
   private prevGamepadButtons: boolean[] = [];
   private lastSampleMs = 0;
 
@@ -174,10 +184,93 @@ export class InputController {
 
   public clearAll(): void {
     this.heldKeys.clear();
+    this.virtualMoveX = 0;
+    this.virtualMoveY = 0;
+    this.virtualAimX = 0;
+    this.virtualAimY = 0;
+    this.virtualAimActive = false;
+    this.lastVirtualAimMs = 0;
     this.dashPending = null;
     this.cyclePending = null;
     this.castQueue = [];
     this.firePending = null;
+  }
+
+  public setVirtualMove(x: number, y: number): void {
+    const safeX = Number.isFinite(x) ? x : 0;
+    const safeY = Number.isFinite(y) ? y : 0;
+    const mag = Math.hypot(safeX, safeY);
+    if (mag > 1) {
+      this.virtualMoveX = safeX / mag;
+      this.virtualMoveY = safeY / mag;
+    } else {
+      this.virtualMoveX = safeX;
+      this.virtualMoveY = safeY;
+    }
+    if (mag > 0) {
+      this.setInputDevice("touch");
+      this.opts.onFirstInput?.();
+    }
+  }
+
+  public setVirtualAim(x: number, y: number, active: boolean): void {
+    const safeX = Number.isFinite(x) ? x : 0;
+    const safeY = Number.isFinite(y) ? y : 0;
+    const mag = Math.hypot(safeX, safeY);
+    if (active && mag > 0) {
+      if (mag > 1) {
+        this.virtualAimX = safeX / mag;
+        this.virtualAimY = safeY / mag;
+      } else {
+        this.virtualAimX = safeX;
+        this.virtualAimY = safeY;
+      }
+      this.virtualAimActive = true;
+      const now = performance.now();
+      const dt =
+        this.lastVirtualAimMs > 0
+          ? Math.min(0.1, Math.max(0, (now - this.lastVirtualAimMs) / 1000))
+          : 0;
+      const isInitial = this.lastVirtualAimMs === 0;
+      this.lastVirtualAimMs = now;
+      if (isInitial || dt > 0) {
+        this.smoothVirtualAimOffset(this.virtualAimX, this.virtualAimY, isInitial ? 0 : dt);
+      }
+      this.setInputDevice("touch");
+      this.opts.onFirstInput?.();
+    } else {
+      this.virtualAimX = 0;
+      this.virtualAimY = 0;
+      this.virtualAimActive = false;
+      this.lastVirtualAimMs = 0;
+    }
+  }
+
+  public triggerVirtualDash(): void {
+    if (!this.opts.isCombatActive() || this.opts.isPaused()) return;
+    this.setInputDevice("touch");
+    this.dashPending = { at: performance.now(), seen: false };
+    this.opts.onFirstInput?.();
+  }
+
+  public triggerVirtualFire(): void {
+    if (!this.opts.isCombatActive() || this.opts.isPaused()) return;
+    this.setInputDevice("touch");
+    this.firePending = { at: performance.now(), seen: false };
+    this.opts.onFirstInput?.();
+  }
+
+  public triggerVirtualCycle(): void {
+    if (!this.opts.isCombatActive() || this.opts.isPaused()) return;
+    this.setInputDevice("touch");
+    this.queueCycleHand();
+  }
+
+  public triggerVirtualCast(slot: number): void {
+    if (!this.opts.isCombatActive() || this.opts.isPaused()) return;
+    if (!Number.isInteger(slot) || slot < 0 || slot > 3) return;
+    this.setInputDevice("touch");
+    this.queueCastSlot(slot);
   }
 
   public queueCycleHand(): void {
@@ -206,7 +299,7 @@ export class InputController {
   }
 
   public getAimWorld(): { x: number; y: number } {
-    if (this.lastInputDevice === "gamepad") {
+    if (this.lastInputDevice === "gamepad" || this.lastInputDevice === "touch") {
       const playerPos = this.opts.getPlayerWorldPos?.();
       if (playerPos) {
         return {
@@ -252,14 +345,9 @@ export class InputController {
 
     const rsMag = Math.hypot(pad.aimX, pad.aimY);
     if (rsMag > 0) {
-      const dirX = pad.aimX / rsMag;
-      const dirY = pad.aimY / rsMag;
-      const dist = VIRTUAL_AIM_MIN_DIST + rsMag * VIRTUAL_AIM_RANGE;
-      const blend = dt > 0 ? 1 - Math.exp(-VIRTUAL_AIM_SMOOTH_RATE * dt) : 1;
-      this.virtualAimOffset = {
-        x: this.virtualAimOffset.x + (dirX * dist - this.virtualAimOffset.x) * blend,
-        y: this.virtualAimOffset.y + (dirY * dist - this.virtualAimOffset.y) * blend,
-      };
+      this.smoothVirtualAimOffset(pad.aimX, pad.aimY, dt);
+    } else if (this.virtualAimActive) {
+      this.smoothVirtualAimOffset(this.virtualAimX, this.virtualAimY, dt);
     }
 
     let moveX = 0;
@@ -269,8 +357,8 @@ export class InputController {
     if (this.isHeldMovement("moveUp", "ArrowUp")) moveY -= 1;
     if (this.isHeldMovement("moveDown", "ArrowDown")) moveY += 1;
 
-    moveX += pad.moveX;
-    moveY += pad.moveY;
+    moveX += pad.moveX + this.virtualMoveX;
+    moveY += pad.moveY + this.virtualMoveY;
 
     const len = Math.hypot(moveX, moveY);
     if (len > 1) {
@@ -348,6 +436,20 @@ export class InputController {
     if (this.lastInputDevice === device) return;
     this.lastInputDevice = device;
     this.opts.onInputDeviceChange?.(device);
+  }
+
+  private smoothVirtualAimOffset(x: number, y: number, dt: number): void {
+    const mag = Math.hypot(x, y);
+    if (mag <= 0) return;
+    const clampedMag = Math.min(1, mag);
+    const dirX = x / mag;
+    const dirY = y / mag;
+    const dist = VIRTUAL_AIM_MIN_DIST + clampedMag * VIRTUAL_AIM_RANGE;
+    const blend = dt > 0 ? 1 - Math.exp(-VIRTUAL_AIM_SMOOTH_RATE * dt) : 1;
+    this.virtualAimOffset = {
+      x: this.virtualAimOffset.x + (dirX * dist - this.virtualAimOffset.x) * blend,
+      y: this.virtualAimOffset.y + (dirY * dist - this.virtualAimOffset.y) * blend,
+    };
   }
 
   private isCodeBoundToAnyAction(code: string): boolean {
@@ -544,6 +646,7 @@ export class InputController {
   }
 
   private handlePointerMove(e: PointerEvent): void {
+    if (isTouchControlsTarget(e.target)) return;
     if (
       Math.hypot(e.clientX - this.pointerClientX, e.clientY - this.pointerClientY) >=
       POINTER_SWITCH_THRESHOLD_PX
@@ -555,6 +658,7 @@ export class InputController {
   }
 
   private handlePointerDown(e: PointerEvent): void {
+    if (isTouchControlsTarget(e.target)) return;
     if (e.button !== 0) return;
     this.setInputDevice("keyboard");
     this.pointerClientX = e.clientX;

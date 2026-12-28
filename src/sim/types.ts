@@ -732,6 +732,8 @@ export type ActionId =
 
 export type KeyBindingMap = Record<ActionId, string>;
 
+export type TouchControlsMode = "auto" | "on" | "off";
+
 export interface GameSettings {
   masterVolume: number;
   musicVolume: number;
@@ -741,7 +743,32 @@ export interface GameSettings {
   highContrastTelegraphs: boolean;
   showInRunHints: boolean;
   showPerfHud?: boolean;
+  postProcessing?: boolean;
+  touchControls?: TouchControlsMode;
   keyBindings?: Partial<Record<ActionId, string>>;
+}
+
+export interface RunHistoryEntry {
+  readonly id: string;
+  readonly timestamp: string;
+  readonly seed: number;
+  readonly mode: "standard" | "daily";
+  readonly dailyDate: string | null;
+  readonly aspect: AspectId;
+  readonly loadout: AspectLoadoutId;
+  readonly ascension: number;
+  readonly won: boolean;
+  readonly actReached: number;
+  readonly floorReached: number;
+  readonly score: number;
+  readonly chronodustEarned: number;
+  readonly enemiesSlain: number;
+  readonly maxCombo: number;
+  readonly maxHit: number;
+  readonly durationMs: number;
+  readonly deck: readonly string[];
+  readonly relics: readonly string[];
+  readonly causeOfEnd: string;
 }
 
 export type TutorialStageId =
@@ -792,6 +819,7 @@ export interface SanctumSave {
   tutorialCompleted: boolean;
   dismissedHints: string[];
   settings: GameSettings;
+  runHistory?: RunHistoryEntry[];
 }
 
 export interface RunSummary {

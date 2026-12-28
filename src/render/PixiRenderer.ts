@@ -1,4 +1,4 @@
-import { Application, Container, Graphics, Sprite, Text, Texture } from "pixi.js";
+import { Application, Container, Graphics, Rectangle, Sprite, Text, Texture } from "pixi.js";
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
@@ -13,6 +13,7 @@ import {
   TIME_SCALE_SLOW,
   type VfxEvent,
 } from "../sim/types";
+import { type ChronoPostFilter, createChronoPostFilterSafe } from "./ChronoPostFilter";
 import {
   PALETTE,
   clamp,
@@ -28,6 +29,7 @@ export interface VisualOptions {
   screenShake?: number;
   reduceFlashes?: boolean;
   highContrastTelegraphs?: boolean;
+  postProcessing?: boolean;
 }
 
 export interface PreviewCardSpec {
@@ -74,6 +76,9 @@ interface Shockwave {
   maxLife: number;
   color: number;
   width: number;
+  sides: number;
+  rotation: number;
+  spin: number;
 }
 
 interface Afterimage {
@@ -284,6 +289,12 @@ export class PixiRenderer {
   private screenShakeStrength = 1;
   private reduceFlashes = false;
   private highContrastTelegraphs = false;
+  private postProcessingEnabled = true;
+  private postFilter: ChronoPostFilter | null = null;
+  private aberrationPulse = 0;
+  private bossPhasePulse = 0;
+  private postFxActive = false;
+  private readonly arenaFilterRect = new Rectangle(-36, -36, ARENA_WIDTH + 72, ARENA_HEIGHT + 72);
 
   // Viewport fit transform
   private fitScale = 1;
@@ -343,6 +354,13 @@ export class PixiRenderer {
     if (opts.highContrastTelegraphs !== undefined) {
       this.highContrastTelegraphs = opts.highContrastTelegraphs;
     }
+    if (opts.postProcessing !== undefined) {
+      this.postProcessingEnabled = opts.postProcessing;
+    }
+  }
+
+  public isPostFxActive(): boolean {
+    return this.postFxActive;
   }
 
   private nextRand(): number {
@@ -381,6 +399,9 @@ export class PixiRenderer {
         maxLife: 0.35,
         color: PALETTE.cyanBright,
         width: 3,
+        sides: 0,
+        rotation: 0,
+        spin: 0,
       });
     }
     for (let i = 0; i < MAX_AFTERIMAGES; i += 1) {
@@ -620,6 +641,8 @@ export class PixiRenderer {
     this.hudOverlayLayer.addChild(this.overlayGfx, this.reticleGfx);
 
     app.stage.addChild(this.bgLayer, this.worldRoot, this.hudOverlayLayer);
+
+    this.postFilter = createChronoPostFilterSafe();
   }
 
   getCanvas(): HTMLCanvasElement {
@@ -697,17 +720,20 @@ export class PixiRenderer {
     this.viewWidth = w;
     this.viewHeight = h;
 
-    // Responsive HUD-safe margins: clear of top-left HP/Relics and bottom 4-card hand at 1280×720 and 1024×600
+    // Responsive HUD-safe margins: clear of top-left HP/Relics and bottom 4-card hand at 1280×720, 1024×600, and 844×390 landscape
+    const phoneLandscape = h <= 450;
     const compact = h <= 640;
-    const padX = compact ? 20 : 28;
-    const padTop = compact ? 72 : 78;
-    const padBottom = compact ? 118 : 136;
+    const padX = phoneLandscape ? 24 : compact ? 20 : 28;
+    const padTop = phoneLandscape ? 50 : compact ? 72 : 78;
+    const padBottom = phoneLandscape ? 78 : compact ? 118 : 136;
     const availW = Math.max(100, w - padX * 2);
     const availH = Math.max(100, h - padTop - padBottom);
 
     this.fitScale = Math.min(availW / ARENA_WIDTH, availH / ARENA_HEIGHT);
     this.fitOffsetX = (w - ARENA_WIDTH * this.fitScale) * 0.5;
     this.fitOffsetY = padTop + (availH - ARENA_HEIGHT * this.fitScale) * 0.5;
+    // PixiJS v8 transforms filterArea by container.worldTransform, so it MUST be in worldRoot local space
+    this.worldRoot.filterArea = this.arenaFilterRect;
   }
 
   screenToWorld(clientX: number, clientY: number): { x: number; y: number } {
@@ -746,6 +772,7 @@ export class PixiRenderer {
             this.addTrauma(0.24);
             this.spawnShockwave(ev.x, ev.y, 44, PALETTE.amberBright, 2.6, 0.25);
             this.triggerFlash(PALETTE.amberBright, 0.08);
+            this.aberrationPulse = Math.max(this.aberrationPulse, 0.22);
           } else {
             this.addTrauma(0.06);
           }
@@ -857,6 +884,7 @@ export class PixiRenderer {
           this.spawnFloatingText(ev.x, ev.y - 44, ev.label, col, 24, 0.95, -46);
           this.addTrauma(ev.reaction === "meltdown" ? 0.56 : 0.42);
           this.triggerFlash(col, 0.14);
+          this.aberrationPulse = Math.max(this.aberrationPulse, 0.62);
           break;
         }
 
@@ -904,6 +932,18 @@ export class PixiRenderer {
         case "bossPhase": {
           this.spawnShockwave(ev.x, ev.y, 240, PALETTE.amberBright, 5.5, 0.6);
           this.spawnShockwave(ev.x, ev.y, 175, PALETTE.violetCore, 3.5, 0.52);
+          this.spawnShockwave(ev.x, ev.y, 265, PALETTE.cyanBright, 3.4, 0.68, 6, 0, 2.4);
+          this.spawnShockwave(
+            ev.x,
+            ev.y,
+            215,
+            PALETTE.amberBright,
+            2.8,
+            0.64,
+            6,
+            Math.PI / 6,
+            -2.4,
+          );
           this.spawnParticleBurst(ev.x, ev.y, 38, PALETTE.amberBright, 320, "diamond");
           this.spawnFloatingText(
             ev.x,
@@ -916,6 +956,8 @@ export class PixiRenderer {
           );
           this.addTrauma(0.85);
           this.triggerFlash(PALETTE.amberBright, 0.2);
+          this.aberrationPulse = Math.max(this.aberrationPulse, 0.9);
+          this.bossPhasePulse = 1.0;
           break;
         }
 
@@ -952,6 +994,9 @@ export class PixiRenderer {
           this.spawnParticleBurst(ev.x, ev.y, blockedOnly ? 10 : 18, col, 220, "spark");
           this.addTrauma(blockedOnly ? 0.24 : 0.62);
           this.triggerFlash(col, blockedOnly ? 0.1 : 0.22);
+          if (!blockedOnly) {
+            this.aberrationPulse = Math.max(this.aberrationPulse, 0.55);
+          }
           if (blockedOnly) {
             this.spawnFloatingText(
               ev.x,
@@ -1020,6 +1065,7 @@ export class PixiRenderer {
             );
             this.addTrauma(0.42);
             this.triggerFlash(PALETTE.amberCore, 0.14);
+            this.aberrationPulse = Math.max(this.aberrationPulse, 0.45);
           } else {
             this.spawnParticleBurst(ev.x, ev.y, 22, PALETTE.cyanBright, 240, "diamond");
             this.spawnParticleBurst(ev.x, ev.y, 10, PALETTE.white, 190, "spark");
@@ -1128,6 +1174,8 @@ export class PixiRenderer {
     this.flashAlpha = 0;
     this.snapPulseAmber = 0;
     this.snapPulseCyan = 0;
+    this.aberrationPulse = 0;
+    this.bossPhasePulse = 0;
     this.playerScaleX = 1;
     this.playerScaleY = 1;
     this.vfxGfx.clear();
@@ -1181,6 +1229,9 @@ export class PixiRenderer {
     color: number,
     width: number,
     maxLife: number,
+    sides = 0,
+    rotation = 0,
+    spin = 0,
   ): void {
     for (let i = 0; i < this.shockwaves.length; i += 1) {
       const sw = this.shockwaves[i];
@@ -1193,6 +1244,9 @@ export class PixiRenderer {
       sw.maxLife = maxLife;
       sw.color = color;
       sw.width = width;
+      sw.sides = sides;
+      sw.rotation = rotation;
+      sw.spin = spin;
       return;
     }
   }
@@ -1311,6 +1365,9 @@ export class PixiRenderer {
     this.flashAlpha = Math.max(0, this.flashAlpha - 1.15 * dt);
     this.snapPulseAmber = Math.max(0, this.snapPulseAmber - 2.2 * dt);
     this.snapPulseCyan = Math.max(0, this.snapPulseCyan - 1.6 * dt);
+    this.aberrationPulse = expSmooth(this.aberrationPulse, 0, 5.5, dt);
+    if (this.aberrationPulse < 0.004) this.aberrationPulse = 0;
+    this.bossPhasePulse = Math.max(0, this.bossPhasePulse - 1.15 * dt);
     this.playerScaleX = expSmooth(this.playerScaleX, 1, 14, dt);
     this.playerScaleY = expSmooth(this.playerScaleY, 1, 14, dt);
     if (Math.abs(this.playerScaleX - 1) < 0.005) this.playerScaleX = 1;
@@ -1323,7 +1380,11 @@ export class PixiRenderer {
     this.drawBackdrop(ambientTime, dt, arena === null);
 
     if (!arena) {
-      // Null arena: show live ambient Obsidian Glass & Amber-Cyan Prism preview
+      // Null arena: keep Title/Map razor sharp with zero post-FX filter cost
+      if (this.worldRoot.filters !== null) {
+        this.worldRoot.filters = null;
+      }
+      this.postFxActive = false;
       this.worldRoot.visible = false;
       this.reticleGfx.clear();
       this.drawTitlePrismPreview(ambientTime);
@@ -1333,6 +1394,27 @@ export class PixiRenderer {
     }
 
     this.worldRoot.visible = true;
+
+    const shouldUsePostFx = this.postProcessingEnabled && this.postFilter !== null;
+    if (shouldUsePostFx && this.postFilter) {
+      if (this.worldRoot.filters === null || this.worldRoot.filters[0] !== this.postFilter) {
+        this.worldRoot.filters = [this.postFilter];
+      }
+      const slowBlend = clamp(1 - (this.smoothTimeScale - TIME_SCALE_SLOW) / 0.95, 0, 1);
+      this.postFilter.updateParams({
+        slowBlend,
+        aberration: this.reduceFlashes ? 0 : this.aberrationPulse,
+        bloom: 0.42,
+        bossPulse: this.reduceFlashes ? 0 : this.bossPhasePulse,
+        time: Math.max(0, ambientTime) % 600,
+      });
+      this.postFxActive = true;
+    } else {
+      if (this.worldRoot.filters !== null) {
+        this.worldRoot.filters = null;
+      }
+      this.postFxActive = false;
+    }
 
     // Apply fit transform + trauma shake offset to worldRoot ONLY (never mutating entities or reticle!)
     const shake = this.trauma * this.trauma * this.screenShakeStrength;
@@ -3062,14 +3144,20 @@ export class PixiRenderer {
         sw.active = false;
         continue;
       }
+      sw.rotation += sw.spin * dt;
       const t = 1 - sw.life / sw.maxLife;
       const eased = 1 - (1 - t) * (1 - t) * (1 - t);
       const r = Math.max(4, sw.maxRadius * eased);
-      g.circle(sw.x, sw.y, r).stroke({
+      const strokeStyle = {
         color: sw.color,
         width: Math.max(0.8, sw.width * (1 - t)),
         alpha: (1 - t) * 0.85,
-      });
+      };
+      if (sw.sides === 6) {
+        g.poly(drawHex(sw.x, sw.y, r, sw.rotation), true).stroke(strokeStyle);
+      } else {
+        g.circle(sw.x, sw.y, r).stroke(strokeStyle);
+      }
     }
 
     // Graze lightning arcs
@@ -3299,6 +3387,17 @@ export class PixiRenderer {
     this.frameSampleCount = 0;
     this.lastRenderPerfNow = 0;
     this.hexColorCache.clear();
+    this.worldRoot.filters = null;
+    this.postFxActive = false;
+
+    if (this.postFilter) {
+      try {
+        this.postFilter.destroy();
+      } catch {
+        // Ignore teardown errors during HMR or headless shutdown
+      }
+      this.postFilter = null;
+    }
 
     if (this.app) {
       try {
