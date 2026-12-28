@@ -407,4 +407,50 @@ describe("Arena Simulation", () => {
     }
     expect(loseArena.failed).toBe(true);
   });
+
+  it("applies daily modifier effects (ironclad, hyperflux, chronostorm, overclocked, emberwake)", () => {
+    const baseDeck = [makeCard("c1", "shard_bolt")];
+    const baseParams = {
+      runSeed: 909,
+      act: 1,
+      floorInAct: 0,
+      nodeType: "combat" as const,
+      ascension: 0,
+      hp: 80,
+      maxHp: 80,
+      maxFlux: 100,
+      fluxRegen: 20,
+      speed: 280,
+      deck: baseDeck,
+      relics: [],
+    };
+
+    const normal = createArena({ ...baseParams, dailyModifierId: null });
+    const ironclad = createArena({ ...baseParams, dailyModifierId: "ironclad" });
+    expect(ironclad.player.aegis).toBe(12);
+    expect(normal.player.aegis).toBe(0);
+    const nEnemy = normal.enemies[0];
+    const iEnemy = ironclad.enemies[0];
+    if (!nEnemy || !iEnemy) throw new Error("Expected spawned enemies");
+    expect(iEnemy.maxHp).toBe(Math.round(nEnemy.maxHp * 1.15));
+
+    const hyperflux = createArena({ ...baseParams, dailyModifierId: "hyperflux" });
+    expect(hyperflux.player.fluxRegen).toBeCloseTo(25, 2);
+    const hEnemy = hyperflux.enemies[0];
+    if (!hEnemy) throw new Error("Expected spawned enemy");
+    expect(hEnemy.projectileSpeed).toBeCloseTo(nEnemy.projectileSpeed * 1.15, 2);
+
+    const chrono = createArena({ ...baseParams, dailyModifierId: "chronostorm" });
+    stepArena(chrono, idleInput(), 1 / 60, []);
+    expect(chrono.targetTimeScale).toBe(0.03);
+
+    const overclocked = createArena({ ...baseParams, dailyModifierId: "overclocked" });
+    overclocked.player.flux = 100;
+    castCardSlot(overclocked, 0, []);
+    expect(overclocked.player.flux).toBe(89); // shard_bolt costs 12 - 1 = 11
+
+    const ember = createArena({ ...baseParams, dailyModifierId: "emberwake" });
+    tryDash(ember, 1, 0, []);
+    expect(ember.hazards.some((h) => h.kind === "fire_pool")).toBe(true);
+  });
 });

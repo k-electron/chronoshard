@@ -422,6 +422,7 @@ export class UiManager {
       <div class="hud-top-bar">
         <div class="hud-vitals glass-panel">
           <div class="hp-row">
+            <span class="hp-label" aria-hidden="true">HP</span>
             <div class="hp-bar-track">
               <div id="hud-hp-fill" class="hp-bar-fill"></div>
               <span id="hud-hp" class="hp-bar-text tabular">82 / 82</span>

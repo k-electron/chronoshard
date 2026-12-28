@@ -109,7 +109,7 @@ export function createRun(options: CreateRunOptions = {}): RunState {
 
   const baseMaxHp = Math.round(
     (aspectDef.starterHp + vitalityBonus) *
-      (dailyModifier?.modifierId === "glass_cannon" ? 0.8 : 1.0),
+      (dailyModifier?.modifierId === "glass_prism" ? 0.85 : 1.0),
   );
 
   const mapsByAct = generateAllActMaps(seed, dailyModifier?.modifierId ?? null);
@@ -176,25 +176,13 @@ export function createRun(options: CreateRunOptions = {}): RunState {
   // Add Aspect starter relic
   addRelicToRun(run, createRelicInstance(nextRelicUid(run), aspectDef.starterRelicId, outerRng));
 
-  // Daily Prism Surge grants +1 bonus Rare relic
-  if (dailyModifier?.modifierId === "prism_surge") {
-    const bonusDefId = rollRelicDefId(
-      outerRng,
-      "rare",
-      run.relics.map((r) => r.defId),
-    );
-    addRelicToRun(run, createRelicInstance(nextRelicUid(run), bonusDefId, outerRng, "rare"));
-  }
-
   run.rngState = outerRng.getState();
   return run;
 }
 
 function buildRewardOffer(run: RunState, sourceType: MapNodeType, rng: SeededRng): RewardOffer {
   const affixTotals = computeRelicAffixTotals(run.relics);
-  const goldMult =
-    (1 + affixTotals.goldBonus + run.metaGoldBonusPct / 100) *
-    (run.dailyModifier?.modifierId === "gilded_gauntlet" ? 2 : 1);
+  const goldMult = 1 + affixTotals.goldBonus + run.metaGoldBonusPct / 100;
 
   const baseGold =
     sourceType === "boss"
@@ -202,7 +190,9 @@ function buildRewardOffer(run: RunState, sourceType: MapNodeType, rng: SeededRng
       : sourceType === "elite"
         ? 55 + run.act * 15
         : 28 + run.act * 10;
-  const gold = Math.round(baseGold * goldMult);
+  const gildedBonus =
+    sourceType === "elite" && run.dailyModifier?.modifierId === "gilded_vault" ? 35 : 0;
+  const gold = Math.round(baseGold * goldMult) + gildedBonus;
 
   const cardIds = rollCardRewardIds(
     rng,
@@ -290,7 +280,9 @@ export function selectMapNode(run: RunState, nodeId: string): boolean {
       const offers: RelicInstance[] = [];
       const exclude = run.relics.map((r) => r.defId);
       for (let i = 0; i < 3; i += 1) {
-        const rarity = rollRelicRarity(rng, run.act, true);
+        const rarityBoostAct =
+          run.dailyModifier?.modifierId === "gilded_vault" ? run.act + 3 : run.act;
+        const rarity = rollRelicRarity(rng, rarityBoostAct, true);
         const defId = rollRelicDefId(rng, rarity, exclude);
         exclude.push(defId);
         offers.push(createRelicInstance(nextRelicUid(run), defId, rng, rarity));

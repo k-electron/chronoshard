@@ -64,6 +64,7 @@ export interface CascadeContext {
   playerHpRatio: number;
   metaDamageBonusPct?: number;
   dailyDamageMult?: number;
+  doubleRelicMult?: boolean;
   skipCritRoll?: boolean;
 }
 
@@ -154,6 +155,9 @@ export function evaluateDamageCascade(
       if (def.id === "echo_dial") {
         addMult = Math.min(1.5, def.baseValue * Math.max(0, ctx.comboCount));
       }
+      if (ctx.doubleRelicMult) {
+        addMult *= 2;
+      }
       if (addMult <= 0) continue;
       runningMult += addMult;
       steps.push({
@@ -172,6 +176,9 @@ export function evaluateDamageCascade(
       }
       if (def.id === "reaper_prism") {
         factor = def.baseValue + relic.counter * 0.1;
+      }
+      if (ctx.doubleRelicMult && factor > 1) {
+        factor = 1 + (factor - 1) * 2;
       }
       if (factor <= 1) continue;
       runningMult *= factor;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { getDailyChallenge } from "../../src/shared/daily";
 import {
   createRng,
   deriveSeed,
@@ -44,14 +45,18 @@ describe("PRNG & Daily Seeds", () => {
     expect(deriveSeed(root, "arena")).not.toBe(deriveSeed(root, "loot"));
   });
 
-  it("produces deterministic daily seeds and modifiers per UTC date", () => {
+  it("produces deterministic daily seeds matching src/shared/daily.ts", () => {
     const d1 = getDailySeed("2026-12-28");
     const d2 = getDailySeed("2026-12-28");
     const d3 = getDailySeed("2026-12-29");
+    const shared = getDailyChallenge("2026-12-28");
     expect(d1).toEqual(d2);
     expect(d1.seed).not.toBe(d3.seed);
-    expect(d1.modifierId.length).toBeGreaterThan(0);
-    expect(d1.modifierName.length).toBeGreaterThan(0);
+    expect(d1.seed).toBe(shared.seedNumber);
+    expect(d1.seedCode).toBe(shared.seed);
+    expect(d1.modifierId).toBe(shared.modifier.id);
+    expect(d1.modifierName).toBe(shared.modifier.name);
+    expect(d1.modifierDesc).toBe(shared.modifier.description);
   });
 
   it("shuffles uniformly (chi-square check on 4-card deck over 24,000 shuffles)", () => {

@@ -109,6 +109,7 @@ export function renderRelicRackHtml(relics: readonly RelicInstance[]): string {
 }
 
 export function renderReorderRelicStripHtml(relics: readonly RelicInstance[]): string {
+  const canReorder = relics.length >= 2;
   const items = relics
     .map((relic, idx) => {
       const def = getRelicDef(relic.defId);
@@ -117,7 +118,7 @@ export function renderReorderRelicStripHtml(relics: readonly RelicInstance[]): s
         ? `${def.name} (${relic.rarity}) — ${def.description} | ${affixTitle}`
         : `${def.name} (${relic.rarity}) — ${def.description}`;
       return `
-        <div class="relic-reorder-item" data-rarity="${relic.rarity}" title="${escapeHtml(fullTitle)}">
+        <div class="relic-reorder-item${canReorder ? "" : " single"}" data-rarity="${relic.rarity}" title="${escapeHtml(fullTitle)}">
           <button
             type="button"
             class="relic-move-btn"
@@ -125,7 +126,7 @@ export function renderReorderRelicStripHtml(relics: readonly RelicInstance[]): s
             data-from="${idx}"
             data-to="${idx - 1}"
             aria-label="Move ${escapeHtml(def.name)} left"
-            ${idx === 0 ? "disabled" : ""}
+            ${!canReorder || idx === 0 ? "disabled" : ""}
           >◀</button>
           <span aria-hidden="true">${escapeHtml(def.icon)}</span>
           <span>${escapeHtml(def.name)}</span>
@@ -136,7 +137,7 @@ export function renderReorderRelicStripHtml(relics: readonly RelicInstance[]): s
             data-from="${idx}"
             data-to="${idx + 1}"
             aria-label="Move ${escapeHtml(def.name)} right"
-            ${idx === relics.length - 1 ? "disabled" : ""}
+            ${!canReorder || idx === relics.length - 1 ? "disabled" : ""}
           >▶</button>
         </div>
       `;

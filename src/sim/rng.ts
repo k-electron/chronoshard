@@ -1,3 +1,4 @@
+import { getDailyChallenge } from "../shared/daily.js";
 import type { DailyModifier } from "./types";
 
 /**
@@ -150,53 +151,18 @@ export function weightedPick<T>(entries: readonly WeightedEntry<T>[], rng: Seede
   return (entries[0] as WeightedEntry<T>).item;
 }
 
-const DAILY_MODIFIERS: readonly Omit<DailyModifier, "date" | "seed">[] = [
-  {
-    modifierId: "hyper_dilation",
-    modifierName: "Razor Seconds",
-    modifierDesc: "Time crawls at 3% speed when still, enemies fire 15% faster projectiles.",
-  },
-  {
-    modifierId: "prism_surge",
-    modifierName: "Prism Surge",
-    modifierDesc: "Start with +1 bonus Rare relic; enemies have +20% HP.",
-  },
-  {
-    modifierId: "glass_cannon",
-    modifierName: "Shattered Glass",
-    modifierDesc: "Player deals +35% base damage, but starts with 20% less max HP.",
-  },
-  {
-    modifierId: "flux_overdrive",
-    modifierName: "Flux Overdrive",
-    modifierDesc: "Flux regenerates 35% faster; elites appear more often.",
-  },
-  {
-    modifierId: "gilded_gauntlet",
-    modifierName: "Gilded Gauntlet",
-    modifierDesc: "Double gold drops from enemies and rewards; +15% enemy speed.",
-  },
-  {
-    modifierId: "echo_protocol",
-    modifierName: "Echo Protocol",
-    modifierDesc: "Grazing restores +6 bonus Flux and grants +15% longer combo window.",
-  },
-];
-
 /**
  * Deterministic daily seed and modifier from a UTC date string (YYYY-MM-DD).
- * Defaults to today's UTC date when omitted.
+ * Delegates to the shared client/Worker definition in `src/shared/daily.ts`.
  */
 export function getDailySeed(dateStr?: string): DailyModifier {
-  const date = dateStr ?? new Date().toISOString().slice(0, 10);
-  const seed = hashSeed(`CHRONOSHARD_DAILY:${date}`);
-  const rng = createRng(deriveSeed(seed, "modifier"));
-  const chosen = pickOne(DAILY_MODIFIERS, rng);
+  const challenge = getDailyChallenge(dateStr);
   return {
-    date,
-    seed,
-    modifierId: chosen.modifierId,
-    modifierName: chosen.modifierName,
-    modifierDesc: chosen.modifierDesc,
+    date: challenge.date,
+    seed: challenge.seedNumber,
+    seedCode: challenge.seed,
+    modifierId: challenge.modifier.id,
+    modifierName: challenge.modifier.name,
+    modifierDesc: challenge.modifier.description,
   };
 }

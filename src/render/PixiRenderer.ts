@@ -1,4 +1,4 @@
-import { Application, Container, Graphics, Text } from "pixi.js";
+import { Application, Container, Graphics, Sprite, Text, Texture } from "pixi.js";
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
@@ -166,6 +166,29 @@ function drawDiamond(g: Graphics, cx: number, cy: number, r: number, angle = 0):
   g.poly(pts, true);
 }
 
+function createRadialGlowTexture(
+  rgb: string,
+  stops: readonly (readonly [number, number])[],
+  size = 256,
+): Texture {
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    const half = size * 0.5;
+    const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+    for (let i = 0; i < stops.length; i += 1) {
+      const stop = stops[i];
+      if (!stop) continue;
+      grad.addColorStop(stop[0], `rgba(${rgb}, ${stop[1]})`);
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  return Texture.from(canvas);
+}
+
 export class PixiRenderer {
   private app: Application | null = null;
   private backend = "none";
@@ -186,6 +209,8 @@ export class PixiRenderer {
   private bgGfx = new Graphics();
   private arenaStaticGfx = new Graphics();
   private arenaAnimGfx = new Graphics();
+  private arenaCornerMask = new Graphics();
+  private arenaCornerGlowLayer = new Container();
   private telegraphGfx = new Graphics();
   private shadowGfx = new Graphics();
   private pillarGfx = new Graphics();
@@ -197,6 +222,18 @@ export class PixiRenderer {
   private vfxGfx = new Graphics();
   private overlayGfx = new Graphics();
   private reticleGfx = new Graphics();
+
+  // Smooth cached radial gradient textures & sprites (destroyed cleanly on teardown)
+  private glowTexSlate: Texture | null = null;
+  private glowTexCyan: Texture | null = null;
+  private glowTexAmber: Texture | null = null;
+  private glowTexViolet: Texture | null = null;
+  private bgGlowCenter: Sprite | null = null;
+  private bgGlowCyan: Sprite | null = null;
+  private bgGlowAmber: Sprite | null = null;
+  private titleHaloCyan: Sprite | null = null;
+  private titleHaloAmber: Sprite | null = null;
+  private cornerSprites: Sprite[] = [];
 
   // Cached static arena state
   private arenaStaticAct = -1;
@@ -383,9 +420,84 @@ export class PixiRenderer {
   }
 
   private buildDisplayList(app: Application): void {
-    this.bgLayer.addChild(this.bgGfx);
+    // Build smooth offscreen Canvas2D radial-gradient textures once (zero banding!)
+    const glowStops: readonly (readonly [number, number])[] = [
+      [0, 0.22],
+      [0.35, 0.1],
+      [0.7, 0.03],
+      [1, 0],
+    ];
+    this.glowTexSlate = createRadialGlowTexture(
+      "13, 21, 38",
+      [
+        [0, 0.9],
+        [0.5, 0.52],
+        [0.82, 0.16],
+        [1, 0],
+      ],
+      256,
+    );
+    this.glowTexCyan = createRadialGlowTexture("34, 211, 238", glowStops, 256);
+    this.glowTexAmber = createRadialGlowTexture("245, 158, 11", glowStops, 256);
+    this.glowTexViolet = createRadialGlowTexture("168, 85, 247", glowStops, 256);
 
-    this.arenaLayer.addChild(this.arenaStaticGfx, this.arenaAnimGfx);
+    const makeGlowSprite = (tex: Texture): Sprite => {
+      const s = new Sprite(tex);
+      s.anchor.set(0.5);
+      return s;
+    };
+
+    this.bgGlowCenter = makeGlowSprite(this.glowTexSlate);
+    this.bgGlowCyan = makeGlowSprite(this.glowTexCyan);
+    this.bgGlowAmber = makeGlowSprite(this.glowTexAmber);
+    this.titleHaloCyan = makeGlowSprite(this.glowTexCyan);
+    this.titleHaloAmber = makeGlowSprite(this.glowTexAmber);
+    this.titleHaloCyan.visible = false;
+    this.titleHaloAmber.visible = false;
+
+    this.bgLayer.addChild(
+      this.bgGlowCenter,
+      this.bgGlowCyan,
+      this.bgGlowAmber,
+      this.titleHaloCyan,
+      this.titleHaloAmber,
+      this.bgGfx,
+    );
+
+    // Arena corner radial glow sprites clipped cleanly to the obsidian glass slab
+    this.arenaCornerMask.clear();
+    this.arenaCornerMask.roundRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT, 12).fill({ color: 0xffffff });
+    this.arenaCornerGlowLayer.mask = this.arenaCornerMask;
+
+    this.cornerSprites = [
+      makeGlowSprite(this.glowTexCyan),
+      makeGlowSprite(this.glowTexAmber),
+      makeGlowSprite(this.glowTexAmber),
+      makeGlowSprite(this.glowTexCyan),
+    ];
+    const corners: readonly (readonly [number, number])[] = [
+      [0, 0],
+      [ARENA_WIDTH, 0],
+      [0, ARENA_HEIGHT],
+      [ARENA_WIDTH, ARENA_HEIGHT],
+    ];
+    for (let i = 0; i < this.cornerSprites.length; i += 1) {
+      const sp = this.cornerSprites[i];
+      const pt = corners[i];
+      if (!sp || !pt) continue;
+      sp.position.set(pt[0], pt[1]);
+      sp.width = 520;
+      sp.height = 520;
+      sp.alpha = 0.34;
+      this.arenaCornerGlowLayer.addChild(sp);
+    }
+
+    this.arenaLayer.addChild(
+      this.arenaStaticGfx,
+      this.arenaCornerMask,
+      this.arenaCornerGlowLayer,
+      this.arenaAnimGfx,
+    );
     this.telegraphLayer.addChild(this.telegraphGfx);
     this.shadowLayer.addChild(this.shadowGfx);
     this.entityLayer.addChild(
@@ -458,10 +570,11 @@ export class PixiRenderer {
     this.viewWidth = w;
     this.viewHeight = h;
 
-    // Leave subtle breathing margin around the framed obsidian slab (extra bottom space for hand cards)
-    const padX = Math.min(48, w * 0.04);
-    const padTop = Math.min(72, h * 0.085);
-    const padBottom = Math.min(132, h * 0.175);
+    // Responsive HUD-safe margins: clear of top-left HP/Relics and bottom 4-card hand at 1280×720 and 1024×600
+    const compact = h <= 640;
+    const padX = compact ? 20 : 28;
+    const padTop = compact ? 72 : 78;
+    const padBottom = compact ? 118 : 136;
     const availW = Math.max(100, w - padX * 2);
     const availH = Math.max(100, h - padTop - padBottom);
 
@@ -1001,32 +1114,47 @@ export class PixiRenderer {
     const w = this.viewWidth;
     const h = this.viewHeight;
 
-    // Deep obsidian base gradient approximation using layered radial glows
-    g.rect(0, 0, w, h).fill({ color: PALETTE.obsidianDeep });
-
+    // Solid base cleared cleanly by app backgroundColor; position smooth radial-gradient sprites
     const cx = w * 0.5 + this.parallaxX * 26;
     const cy = h * 0.48 + this.parallaxY * 18;
     const maxDim = Math.max(w, h);
 
-    g.circle(cx, cy, maxDim * 0.58).fill({ color: PALETTE.obsidianMid, alpha: 0.72 });
-    g.circle(cx - maxDim * 0.24, cy - maxDim * 0.16, maxDim * 0.36).fill({
-      color: PALETTE.cyanDeep,
-      alpha: isTitle ? 0.13 : 0.08,
-    });
-    g.circle(cx + maxDim * 0.28, cy + maxDim * 0.22, maxDim * 0.34).fill({
-      color: PALETTE.amberDeep,
-      alpha: isTitle ? 0.1 : 0.06,
-    });
+    if (this.bgGlowCenter) {
+      this.bgGlowCenter.position.set(cx, cy);
+      this.bgGlowCenter.width = maxDim * 1.55;
+      this.bgGlowCenter.height = maxDim * 1.35;
+      this.bgGlowCenter.alpha = 0.92;
+    }
+    if (this.bgGlowCyan) {
+      this.bgGlowCyan.position.set(cx - maxDim * 0.25, cy - maxDim * 0.16);
+      this.bgGlowCyan.width = maxDim * 1.05;
+      this.bgGlowCyan.height = maxDim * 1.05;
+      this.bgGlowCyan.alpha = isTitle ? 0.95 : 0.65;
+    }
+    if (this.bgGlowAmber) {
+      this.bgGlowAmber.position.set(cx + maxDim * 0.27, cy + maxDim * 0.22);
+      this.bgGlowAmber.width = maxDim * 1.0;
+      this.bgGlowAmber.height = maxDim * 1.0;
+      this.bgGlowAmber.alpha = isTitle ? 0.85 : 0.58;
+    }
+    if (!isTitle) {
+      if (this.titleHaloCyan) this.titleHaloCyan.visible = false;
+      if (this.titleHaloAmber) this.titleHaloAmber.visible = false;
+    }
 
-    // Subtle perspective grid lines behind arena
+    // Subtle full-viewport perspective grid lines behind arena
     const spacing = 74;
     const ox = (((this.parallaxX * -18) % spacing) + spacing) % spacing;
     const oy = (((this.parallaxY * -14) % spacing) + spacing) % spacing;
-    for (let x = ox - spacing; x < w + spacing; x += spacing) {
-      g.moveTo(x, 0).lineTo(x, h).stroke({ color: PALETTE.borderOuter, width: 1, alpha: 0.16 });
+    for (let x = ox - spacing; x <= w + spacing; x += spacing) {
+      g.moveTo(x, 0)
+        .lineTo(x, h)
+        .stroke({ color: PALETTE.borderOuter, width: 1, alpha: isTitle ? 0.2 : 0.14 });
     }
-    for (let y = oy - spacing; y < h + spacing; y += spacing) {
-      g.moveTo(0, y).lineTo(w, y).stroke({ color: PALETTE.borderOuter, width: 1, alpha: 0.16 });
+    for (let y = oy - spacing; y <= h + spacing; y += spacing) {
+      g.moveTo(0, y)
+        .lineTo(w, y)
+        .stroke({ color: PALETTE.borderOuter, width: 1, alpha: isTitle ? 0.2 : 0.14 });
     }
 
     // Drifting ambient crystalline shards
@@ -1042,10 +1170,10 @@ export class PixiRenderer {
       const sy = s.yNorm * h - this.parallaxY * 26 * s.depth;
       const pulse = 0.78 + 0.22 * Math.sin(time * 1.4 + i);
       drawDiamond(g, sx, sy, s.size * pulse, s.angle);
-      g.fill({ color: s.color, alpha: s.alpha * (isTitle ? 1.2 : 0.55) }).stroke({
+      g.fill({ color: s.color, alpha: s.alpha * (isTitle ? 1.55 : 0.55) }).stroke({
         color: s.color,
-        width: 1,
-        alpha: s.alpha * 1.4,
+        width: isTitle ? 1.3 : 1,
+        alpha: s.alpha * (isTitle ? 1.95 : 1.3),
       });
     }
   }
@@ -1054,43 +1182,75 @@ export class PixiRenderer {
     const g = this.bgGfx;
     const cx = this.viewWidth * 0.5 + this.parallaxX * 14;
     const cy = this.viewHeight * 0.5 + this.parallaxY * 10;
-    const r = Math.min(this.viewWidth, this.viewHeight) * 0.28;
+    const r = Math.min(this.viewWidth, this.viewHeight) * 0.31;
 
-    // Outer slow rotating prism ring
-    g.poly(drawHex(cx, cy, r * 1.28, time * 0.08), true).stroke({
-      color: PALETTE.cyanCore,
-      width: 1.6,
-      alpha: 0.28,
+    // Smooth radial prism halo blooms behind the center chronoshard
+    if (this.titleHaloCyan) {
+      this.titleHaloCyan.visible = true;
+      this.titleHaloCyan.position.set(cx, cy);
+      this.titleHaloCyan.width = r * 2.9;
+      this.titleHaloCyan.height = r * 2.9;
+      this.titleHaloCyan.alpha = 0.65;
+    }
+    if (this.titleHaloAmber) {
+      this.titleHaloAmber.visible = true;
+      this.titleHaloAmber.position.set(cx, cy);
+      this.titleHaloAmber.width = r * 2.0;
+      this.titleHaloAmber.height = r * 2.0;
+      this.titleHaloAmber.alpha = 0.55;
+    }
+
+    // Outer slow rotating prism arcs / hex rings
+    g.poly(drawHex(cx, cy, r * 1.32, time * 0.08), true).stroke({
+      color: PALETTE.cyanBright,
+      width: 2.0,
+      alpha: 0.42,
     });
-    g.poly(drawHex(cx, cy, r * 1.05, -time * 0.12), true).stroke({
-      color: PALETTE.amberCore,
-      width: 1.4,
-      alpha: 0.24,
+    g.poly(drawHex(cx, cy, r * 1.08, -time * 0.12), true).stroke({
+      color: PALETTE.amberBright,
+      width: 1.7,
+      alpha: 0.36,
     });
-    g.circle(cx, cy, r * 0.9).stroke({ color: PALETTE.borderGlowCyan, width: 1, alpha: 0.2 });
+    g.circle(cx, cy, r * 0.92).stroke({ color: PALETTE.borderGlowCyan, width: 1.2, alpha: 0.28 });
+
+    // Subtle segmented orbital arcs
+    for (let i = 0; i < 4; i += 1) {
+      const a0 = time * 0.16 + (i * Math.PI) / 2;
+      g.arc(cx, cy, r * 1.2, a0, a0 + 0.62).stroke({
+        color: i % 2 === 0 ? PALETTE.cyanBright : PALETTE.amberBright,
+        width: 2.2,
+        alpha: 0.38,
+      });
+    }
 
     // Orbiting shard nodes around the title prism
     for (let i = 0; i < 6; i += 1) {
       const a = time * 0.28 + (i / 6) * Math.PI * 2;
-      const ox = cx + Math.cos(a) * r * 1.05;
-      const oy = cy + Math.sin(a) * r * 1.05;
-      drawDiamond(g, ox, oy, 7 + (i % 2) * 3, a);
-      g.fill({ color: i % 2 === 0 ? PALETTE.cyanBright : PALETTE.amberBright, alpha: 0.65 });
+      const ox = cx + Math.cos(a) * r * 1.08;
+      const oy = cy + Math.sin(a) * r * 1.08;
+      drawDiamond(g, ox, oy, 8.5 + (i % 2) * 3.5, a);
+      g.fill({ color: i % 2 === 0 ? PALETTE.cyanBright : PALETTE.amberBright, alpha: 0.85 }).stroke(
+        {
+          color: PALETTE.white,
+          width: 1,
+          alpha: 0.55,
+        },
+      );
     }
 
     // Center translucent faceted obsidian chronoshard
-    const coreR = r * 0.42;
+    const coreR = r * 0.44;
     drawDiamond(g, cx, cy, coreR, Math.PI * 0.5 + Math.sin(time * 0.7) * 0.08);
-    g.fill({ color: PALETTE.obsidianSurface, alpha: 0.72 }).stroke({
+    g.fill({ color: PALETTE.obsidianSurface, alpha: 0.76 }).stroke({
       color: PALETTE.cyanBright,
-      width: 2.2,
-      alpha: 0.58,
+      width: 2.6,
+      alpha: 0.72,
     });
     drawDiamond(g, cx, cy, coreR * 0.56, Math.PI * 0.5 - time * 0.22);
-    g.fill({ color: PALETTE.cyanCore, alpha: 0.18 }).stroke({
+    g.fill({ color: PALETTE.cyanCore, alpha: 0.24 }).stroke({
       color: PALETTE.amberBright,
-      width: 1.5,
-      alpha: 0.48,
+      width: 1.8,
+      alpha: 0.62,
     });
   }
 
@@ -1108,19 +1268,34 @@ export class PixiRenderer {
     g.roundRect(-5, -5, ARENA_WIDTH + 10, ARENA_HEIGHT + 10, 16).stroke({
       color: accent,
       width: 2,
-      alpha: 0.28,
+      alpha: 0.3,
     });
 
     // Main obsidian glass arena floor
     g.roundRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT, 12)
-      .fill({ color: PALETTE.obsidianMid, alpha: 0.94 })
+      .fill({ color: PALETTE.obsidianMid, alpha: 0.95 })
       .stroke({ color: PALETTE.borderOuter, width: 2.4 });
+
+    // Swap smooth radial-gradient corner glow textures to match current Act
+    const actGlowTex =
+      act === 2 ? this.glowTexAmber : act >= 3 ? this.glowTexViolet : this.glowTexCyan;
+    const pairTex = act === 2 ? this.glowTexCyan : this.glowTexAmber;
+    if (actGlowTex && pairTex) {
+      const s0 = this.cornerSprites[0];
+      const s1 = this.cornerSprites[1];
+      const s2 = this.cornerSprites[2];
+      const s3 = this.cornerSprites[3];
+      if (s0) s0.texture = actGlowTex;
+      if (s1) s1.texture = pairTex;
+      if (s2) s2.texture = pairTex;
+      if (s3) s3.texture = actGlowTex;
+    }
 
     // Inner recessed bevel highlight
     g.roundRect(8, 8, ARENA_WIDTH - 16, ARENA_HEIGHT - 16, 8).stroke({
       color: PALETTE.white,
       width: 1,
-      alpha: 0.06,
+      alpha: 0.07,
     });
 
     // Subtle crystalline grid lines
@@ -1128,30 +1303,44 @@ export class PixiRenderer {
     for (let x = step; x < ARENA_WIDTH; x += step) {
       g.moveTo(x, 12)
         .lineTo(x, ARENA_HEIGHT - 12)
-        .stroke({ color: PALETTE.borderOuter, width: 1, alpha: 0.22 });
+        .stroke({ color: PALETTE.borderOuter, width: 1, alpha: 0.24 });
     }
     for (let y = step; y < ARENA_HEIGHT; y += step) {
       g.moveTo(12, y)
         .lineTo(ARENA_WIDTH - 12, y)
-        .stroke({ color: PALETTE.borderOuter, width: 1, alpha: 0.22 });
+        .stroke({ color: PALETTE.borderOuter, width: 1, alpha: 0.24 });
     }
 
-    // Center geometric prism floor inlay
+    // Center geometric prism floor inlay + compass tick ring
     const cx = ARENA_WIDTH * 0.5;
     const cy = ARENA_HEIGHT * 0.5;
-    g.circle(cx, cy, 180).stroke({ color: accent, width: 1.4, alpha: 0.14 });
-    g.circle(cx, cy, 90).stroke({ color: accent, width: 1, alpha: 0.16 });
+    g.circle(cx, cy, 180).stroke({ color: accent, width: 1.4, alpha: 0.17 });
+    g.circle(cx, cy, 166).stroke({ color: accent, width: 1, alpha: 0.09 });
+    g.circle(cx, cy, 90).stroke({ color: accent, width: 1.1, alpha: 0.18 });
+    for (let i = 0; i < 24; i += 1) {
+      const a = (i / 24) * Math.PI * 2;
+      const isMajor = i % 6 === 0;
+      const r0 = isMajor ? 156 : 168;
+      const r1 = isMajor ? 186 : 180;
+      g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0)
+        .lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1)
+        .stroke({
+          color: isMajor ? PALETTE.amberBright : accent,
+          width: isMajor ? 1.8 : 1,
+          alpha: isMajor ? 0.28 : 0.15,
+        });
+    }
     g.poly(drawHex(cx, cy, 138, 0), true).stroke({
       color: PALETTE.amberCore,
-      width: 1,
-      alpha: 0.1,
+      width: 1.1,
+      alpha: 0.14,
     });
-    g.moveTo(cx - 210, cy)
-      .lineTo(cx + 210, cy)
-      .stroke({ color: accent, width: 1, alpha: 0.08 });
-    g.moveTo(cx, cy - 165)
-      .lineTo(cx, cy + 165)
-      .stroke({ color: accent, width: 1, alpha: 0.08 });
+    g.moveTo(cx - 216, cy)
+      .lineTo(cx + 216, cy)
+      .stroke({ color: accent, width: 1, alpha: 0.11 });
+    g.moveTo(cx, cy - 172)
+      .lineTo(cx, cy + 172)
+      .stroke({ color: accent, width: 1, alpha: 0.11 });
   }
 
   private drawArenaAnimatedFrame(arena: ArenaState, time: number): void {
@@ -1618,24 +1807,46 @@ export class PixiRenderer {
       });
     }
 
-    // Subtle aim sightline when holding a selected card or in slow-mo
+    // Crisp dashed tactical aim sightline in slow-mo (< 0.45) or when holding a selected card
     const slotColor =
       selectedSlot !== null
         ? (SLOT_COLORS[selectedSlot % SLOT_COLORS.length] ?? PALETTE.cyanBright)
         : PALETTE.cyanBright;
-    if (selectedSlot !== null || slowBlend > 0.45) {
+    if (selectedSlot !== null || arena.timeScale < 0.45 || slowBlend > 0.45) {
       const dist = Math.hypot(aimWorldX - pl.x, aimWorldY - pl.y);
-      if (dist > 28) {
-        const lineEnd = Math.min(dist, 260);
-        const ex = pl.x + Math.cos(angle) * lineEnd;
-        const ey = pl.y + Math.sin(angle) * lineEnd;
-        g.moveTo(pl.x + Math.cos(angle) * (pl.radius + 8), pl.y + Math.sin(angle) * (pl.radius + 8))
-          .lineTo(ex, ey)
+      if (dist > pl.radius + 14) {
+        const startDist = pl.radius + 10;
+        const beamLen = Math.min(dist - 12, selectedSlot !== null ? 420 : 340);
+        const ux = Math.cos(angle);
+        const uy = Math.sin(angle);
+        const beamAlpha = selectedSlot !== null ? 0.78 : Math.max(0.42, slowBlend * 0.62);
+
+        // Soft continuous cyan glow under tactical beam
+        g.moveTo(pl.x + ux * startDist, pl.y + uy * startDist)
+          .lineTo(pl.x + ux * beamLen, pl.y + uy * beamLen)
           .stroke({
             color: slotColor,
-            width: selectedSlot !== null ? 1.8 : 1.1,
-            alpha: selectedSlot !== null ? 0.55 : 0.22 * slowBlend,
+            width: selectedSlot !== null ? 5 : 4,
+            alpha: beamAlpha * 0.22,
           });
+
+        // High-contrast crisp dashed segments
+        const dash = 14;
+        const gap = 10;
+        const march = (time * 36) % (dash + gap);
+        for (let d = startDist; d < beamLen; d += dash + gap) {
+          const d0 = Math.max(startDist, d + march * 0.35);
+          const d1 = Math.min(beamLen, d0 + dash);
+          if (d1 <= d0) continue;
+          const fade = 1 - ((d0 - startDist) / Math.max(1, beamLen - startDist)) * 0.45;
+          g.moveTo(pl.x + ux * d0, pl.y + uy * d0)
+            .lineTo(pl.x + ux * d1, pl.y + uy * d1)
+            .stroke({
+              color: selectedSlot !== null ? PALETTE.white : slotColor,
+              width: selectedSlot !== null ? 2.2 : 1.7,
+              alpha: beamAlpha * fade,
+            });
+        }
       }
     }
 
@@ -1879,24 +2090,36 @@ export class PixiRenderer {
       ? clamp(1 - (this.smoothTimeScale - TIME_SCALE_SLOW) / 0.95, 0, 1)
       : 0;
 
-    // Reactive kinetic time-dilation edge vignette (cool cyan slow-mo / warm amber snap)
+    // Seamless feathered kinetic time-dilation edge vignette (no hard vertical/horizontal seams!)
     if (inCombat) {
-      const rimThick = Math.min(w, h) * 0.085;
       const edgeColor =
         this.snapPulseAmber > 0.05
           ? lerpColor(PALETTE.cyanCore, PALETTE.amberBright, clamp(this.snapPulseAmber, 0, 1))
           : PALETTE.cyanCore;
-      const edgeAlpha = slowBlend * 0.14 + this.snapPulseAmber * 0.22 + this.snapPulseCyan * 0.16;
+      const edgeAlpha = slowBlend * 0.16 + this.snapPulseAmber * 0.24 + this.snapPulseCyan * 0.18;
 
       if (edgeAlpha > 0.01) {
-        g.rect(0, 0, w, rimThick).fill({ color: edgeColor, alpha: edgeAlpha * 0.42 });
-        g.rect(0, h - rimThick, w, rimThick).fill({ color: edgeColor, alpha: edgeAlpha * 0.42 });
-        g.rect(0, 0, rimThick, h).fill({ color: edgeColor, alpha: edgeAlpha * 0.36 });
-        g.rect(w - rimThick, 0, rimThick, h).fill({ color: edgeColor, alpha: edgeAlpha * 0.36 });
-        g.rect(2, 2, w - 4, h - 4).stroke({
+        const bands = 10;
+        const maxDepth = Math.min(w, h) * 0.16;
+        for (let b = 0; b < bands; b += 1) {
+          const t0 = b / bands;
+          const t1 = (b + 1) / bands;
+          const falloff = (1 - t0) * (1 - t0);
+          const bandAlpha = edgeAlpha * falloff * 0.16;
+          const d0 = maxDepth * t0;
+          const thick = Math.max(1, maxDepth * (t1 - t0) + 1);
+
+          // Top & bottom full-width seamless bands
+          g.rect(0, d0, w, thick).fill({ color: edgeColor, alpha: bandAlpha });
+          g.rect(0, h - d0 - thick, w, thick).fill({ color: edgeColor, alpha: bandAlpha });
+          // Left & right full-height seamless bands
+          g.rect(d0, 0, thick, h).fill({ color: edgeColor, alpha: bandAlpha * 0.9 });
+          g.rect(w - d0 - thick, 0, thick, h).fill({ color: edgeColor, alpha: bandAlpha * 0.9 });
+        }
+        g.rect(1, 1, w - 2, h - 2).stroke({
           color: edgeColor,
-          width: 2.4,
-          alpha: Math.min(0.65, edgeAlpha * 2.1),
+          width: 2,
+          alpha: Math.min(0.55, edgeAlpha * 1.9),
         });
       }
     }
@@ -1954,22 +2177,32 @@ export class PixiRenderer {
             : PALETTE.amberBright;
       const size = selectedSlot !== null ? 13 : 10;
 
-      // Outer rotating diamond ticks
-      rg.circle(rx, ry, size + 2).stroke({ color: PALETTE.obsidianDeep, width: 2.5, alpha: 0.6 });
-      rg.circle(rx, ry, size).stroke({ color: col, width: 1.6, alpha: 0.9 });
-      rg.moveTo(rx - size - 6, ry)
+      // Outer pulsing slow-mo tactical ring
+      if (slowBlend > 0.35 || selectedSlot !== null) {
+        const pulseR = size + 6 + Math.sin(time * 5.2) * 2.2;
+        rg.circle(rx, ry, pulseR).stroke({
+          color: col,
+          width: 1.2,
+          alpha: (selectedSlot !== null ? 0.55 : slowBlend * 0.38) * 0.85,
+        });
+      }
+
+      // Crisp geometric reticle ticks
+      rg.circle(rx, ry, size + 2).stroke({ color: PALETTE.obsidianDeep, width: 2.6, alpha: 0.65 });
+      rg.circle(rx, ry, size).stroke({ color: col, width: 1.8, alpha: 0.94 });
+      rg.moveTo(rx - size - 7, ry)
         .lineTo(rx - size + 3, ry)
-        .stroke({ color: col, width: 1.6 });
+        .stroke({ color: col, width: 1.8 });
       rg.moveTo(rx + size - 3, ry)
-        .lineTo(rx + size + 6, ry)
-        .stroke({ color: col, width: 1.6 });
-      rg.moveTo(rx, ry - size - 6)
+        .lineTo(rx + size + 7, ry)
+        .stroke({ color: col, width: 1.8 });
+      rg.moveTo(rx, ry - size - 7)
         .lineTo(rx, ry - size + 3)
-        .stroke({ color: col, width: 1.6 });
+        .stroke({ color: col, width: 1.8 });
       rg.moveTo(rx, ry + size - 3)
-        .lineTo(rx, ry + size + 6)
-        .stroke({ color: col, width: 1.6 });
-      rg.circle(rx, ry, 2).fill({ color: PALETTE.white, alpha: 1 });
+        .lineTo(rx, ry + size + 7)
+        .stroke({ color: col, width: 1.8 });
+      rg.circle(rx, ry, 2.2).fill({ color: PALETTE.white, alpha: 1 });
     }
   }
 
@@ -1989,6 +2222,28 @@ export class PixiRenderer {
       }
       this.app = null;
     }
+
+    // Explicitly release offscreen radial-gradient textures if still allocated
+    for (const tex of [
+      this.glowTexSlate,
+      this.glowTexCyan,
+      this.glowTexAmber,
+      this.glowTexViolet,
+    ]) {
+      if (tex && !tex.destroyed) {
+        tex.destroy(true);
+      }
+    }
+    this.glowTexSlate = null;
+    this.glowTexCyan = null;
+    this.glowTexAmber = null;
+    this.glowTexViolet = null;
+    this.bgGlowCenter = null;
+    this.bgGlowCyan = null;
+    this.bgGlowAmber = null;
+    this.titleHaloCyan = null;
+    this.titleHaloAmber = null;
+    this.cornerSprites.length = 0;
     this.floatingTexts.length = 0;
   }
 }

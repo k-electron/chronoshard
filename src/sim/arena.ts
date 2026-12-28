@@ -87,8 +87,8 @@ export function spawnEnemy(
   const def = getEnemyDef(entry.archetypeId);
   const isElite = Boolean(entry.elite) && !def.isBoss;
   const actScale = 1 + (arena.act - 1) * 0.28 + arena.ascension * 0.08;
-  const dailyHpMult = arena.dailyModifierId === "prism_surge" ? 1.2 : 1.0;
-  const dailySpeedMult = arena.dailyModifierId === "gilded_gauntlet" ? 1.15 : 1.0;
+  const dailyHpMult = arena.dailyModifierId === "ironclad" ? 1.15 : 1.0;
+  const dailySpeedMult = 1.0;
   const eliteHpMult = isElite ? 1.75 : 1.0;
   const eliteDmgMult = isElite ? 1.25 : 1.0;
 
@@ -129,8 +129,7 @@ export function spawnEnemy(
     projectileDamage: Math.round(
       def.projectileDamage * eliteDmgMult * (1 + arena.ascension * 0.04),
     ),
-    projectileSpeed:
-      def.projectileSpeed * (arena.dailyModifierId === "hyper_dilation" ? 1.15 : 1.0),
+    projectileSpeed: def.projectileSpeed * (arena.dailyModifierId === "hyperflux" ? 1.15 : 1.0),
     aiState: "move",
     stateTimer: rng.range(0.4, 1.1),
     attackCooldown: def.attackCooldown * rng.range(0.75, 1.15),
@@ -214,7 +213,8 @@ export function createArena(params: CreateArenaParams): ArenaState {
   const deckCopy: CardInstance[] = params.deck.map((c) => ({ ...c }));
   shuffleInPlace(deckCopy, rng);
 
-  const fluxRegenMult = params.dailyModifierId === "flux_overdrive" ? 1.35 : 1.0;
+  const fluxRegenMult = params.dailyModifierId === "hyperflux" ? 1.25 : 1.0;
+  const startingAegis = params.dailyModifierId === "ironclad" ? 12 : 0;
 
   const arena: InternalArena = {
     width: ARENA_WIDTH,
@@ -238,7 +238,7 @@ export function createArena(params: CreateArenaParams): ArenaState {
       aimAngle: 0,
       hp: Math.max(1, params.hp),
       maxHp: params.maxHp,
-      aegis: 0,
+      aegis: startingAegis,
       flux: params.maxFlux,
       maxFlux: params.maxFlux,
       fluxRegen: (params.fluxRegen + affixTotals.fluxRegen) * fluxRegenMult,
@@ -450,14 +450,33 @@ export function applyDamageToEnemy(
 
     // Increment combo on kill
     arena.player.comboCount += 1;
-    const comboWindow = arena.dailyModifierId === "echo_protocol" ? 4.2 : 3.5;
-    arena.player.comboTimer = comboWindow;
+    arena.player.comboTimer = 3.5;
     if (arena.player.comboCount > arena.maxComboInArena) {
       arena.maxComboInArena = arena.player.comboCount;
     }
 
     // Trigger onKill relics
     triggerRelicEvent("onKill", relics, arena.player);
+
+    // Emberwake: slain enemies burst in a fiery shockwave damaging nearby foes
+    if (arena.dailyModifierId === "emberwake") {
+      const burstRadius = 96;
+      arena.events.push({
+        type: "shockwave",
+        x: enemy.x,
+        y: enemy.y,
+        radius: burstRadius,
+        color: "#f97316",
+        element: "pyro",
+      });
+      for (const other of arena.enemies) {
+        if (other === enemy || other.hp <= 0) continue;
+        if (Math.hypot(other.x - enemy.x, other.y - enemy.y) <= burstRadius + other.radius) {
+          applyStatus(other, "scorch", 2.5, 1);
+          applyDamageToEnemy(arena, other, 12, "pyro", false, relics, rng);
+        }
+      }
+    }
 
     // Spawn pickups (flux shard, gold coin, occasional repair mote)
     arena.pickups.push({
@@ -478,7 +497,7 @@ export function applyDamageToEnemy(
       y: enemy.y + rng.range(-16, 16),
       vx: rng.range(-35, 35),
       vy: rng.range(-35, 35),
-      value: arena.dailyModifierId === "gilded_gauntlet" ? goldVal * 2 : goldVal,
+      value: goldVal,
       life: 14,
     });
     if (enemy.isElite || rng.next() < 0.22) {
@@ -569,6 +588,28 @@ export function tryDash(
 
   triggerRelicEvent("onDash", relics, player);
 
+  // Emberwake: dash leaves behind a scorching fire pool hazard
+  if (arena.dailyModifierId === "emberwake") {
+    arena.hazards.push({
+      id: nextUid(arena, "hz"),
+      kind: "fire_pool",
+      fromPlayer: true,
+      x: player.x,
+      y: player.y,
+      radius: 54,
+      damage: 10,
+      element: "pyro",
+      life: 2.4,
+      maxLife: 2.4,
+      armed: true,
+      tickTimer: 0.15,
+      color: "#f97316",
+      statusApplied: "scorch",
+      statusDuration: 2.5,
+      statusStacks: 1,
+    });
+  }
+
   arena.events.push({
     type: "dash",
     x: player.x,
@@ -600,18 +641,23 @@ export function castCardSlot(
   const def = getCardDef(card.defId);
   const stats = getCardStats(def, card.upgraded);
 
-  if (arena.player.flux < stats.cost) return { cast: false, breakdown: null };
+  const effectiveCost =
+    arena.dailyModifierId === "overclocked" && arena.elapsed < 4
+      ? Math.max(0, stats.cost - 1)
+      : stats.cost;
+
+  if (arena.player.flux < effectiveCost) return { cast: false, breakdown: null };
 
   const rng = rngOverride ?? createRng(arena.rngState);
 
   // Pay Flux & move card into limbo (removed from hand BEFORE resolution)
-  arena.player.flux -= stats.cost;
+  arena.player.flux -= effectiveCost;
   arena.hand.splice(slotIndex, 1);
   arena.cardsCastCount += 1;
   arena.castTimeTail = CAST_TIME_TAIL;
 
   const internal = arena as InternalArena;
-  const dailyDamageMult = arena.dailyModifierId === "glass_cannon" ? 1.35 : 1.0;
+  const doubleRelicMult = arena.dailyModifierId === "glass_prism";
 
   // Evaluate Prism Relic cascade left-to-right
   const breakdown =
@@ -624,7 +670,7 @@ export function castCardSlot(
             comboCount: arena.player.comboCount,
             playerHpRatio: arena.player.hp / Math.max(1, arena.player.maxHp),
             metaDamageBonusPct: internal.metaDamageBonusPct ?? 0,
-            dailyDamageMult,
+            doubleRelicMult,
           },
           rng,
         )
@@ -1172,7 +1218,11 @@ export function stepArena(
       const candidate = arena.hand[i];
       if (!candidate) continue;
       const stats = getCardStats(getCardDef(candidate.defId), candidate.upgraded);
-      if (arena.player.flux >= stats.cost) {
+      const effectiveCost =
+        arena.dailyModifierId === "overclocked" && arena.elapsed < 4
+          ? Math.max(0, stats.cost - 1)
+          : stats.cost;
+      if (arena.player.flux >= effectiveCost) {
         castCardSlot(arena, i, relics, rng);
         break;
       }
@@ -1188,7 +1238,7 @@ export function stepArena(
   const moveMag = Math.hypot(input.moveX, input.moveY);
   const isMoving = moveMag > 0.05;
   const isActive = isMoving || arena.player.dashTimer > 0 || arena.castTimeTail > 0;
-  const slowFloor = arena.dailyModifierId === "hyper_dilation" ? 0.03 : TIME_SCALE_SLOW;
+  const slowFloor = arena.dailyModifierId === "chronostorm" ? 0.03 : TIME_SCALE_SLOW;
   arena.targetTimeScale = isActive ? TIME_SCALE_ACTIVE : slowFloor;
 
   const lerpRate = isActive ? 18 : 12;
@@ -1303,6 +1353,18 @@ export function stepArena(
           }
           arena.hazards.splice(i, 1);
           continue;
+        }
+      }
+    } else if (hz.kind === "fire_pool" && hz.fromPlayer) {
+      hz.tickTimer -= simDt;
+      if (hz.tickTimer <= 0) {
+        hz.tickTimer = 0.45;
+        for (const enemy of arena.enemies) {
+          if (enemy.hp <= 0) continue;
+          if (Math.hypot(enemy.x - hz.x, enemy.y - hz.y) <= hz.radius + enemy.radius) {
+            applyStatus(enemy, hz.statusApplied, hz.statusDuration, hz.statusStacks);
+            applyDamageToEnemy(arena, enemy, hz.damage, hz.element, false, relics, rng);
+          }
         }
       }
     }
@@ -1543,19 +1605,18 @@ export function stepArena(
     } else {
       // Enemy projectile vs player hit or near-miss GRAZE
       const dist = Math.hypot(player.x - p.x, player.y - p.y);
+      const grazeMargin = GRAZE_MARGIN + (arena.dailyModifierId === "chronostorm" ? 18 : 0);
       if (dist <= player.radius + p.radius) {
         damagePlayer(arena, p.damage);
         arena.projectiles.splice(i, 1);
-      } else if (!p.grazed && dist <= player.radius + GRAZE_MARGIN + p.radius) {
+      } else if (!p.grazed && dist <= player.radius + grazeMargin + p.radius) {
         p.grazed = true;
         const affixTotals = computeRelicAffixTotals(relics);
-        const dailyBonus = arena.dailyModifierId === "echo_protocol" ? 6 : 0;
-        const fluxGained = 10 + affixTotals.grazeFlux + dailyBonus;
+        const fluxGained = 10 + affixTotals.grazeFlux;
         player.flux = Math.min(player.maxFlux, player.flux + fluxGained);
         player.grazedCount += 1;
         player.comboCount += 1;
-        const comboWindow = arena.dailyModifierId === "echo_protocol" ? 4.2 : 3.5;
-        player.comboTimer = comboWindow;
+        player.comboTimer = 3.5;
         if (player.comboCount > arena.maxComboInArena) {
           arena.maxComboInArena = player.comboCount;
         }

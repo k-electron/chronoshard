@@ -31,14 +31,14 @@ function pickNodeTypeForRow(
     );
   }
 
-  const eliteBoost = dailyModifierId === "flux_overdrive" ? 14 : 0;
+  const vaultBoost = dailyModifierId === "gilded_vault" ? 10 : 0;
 
   if (row === 1) {
     return weightedPick<MapNodeType>(
       [
         { item: "combat", weight: 52 },
         { item: "event", weight: 28 },
-        { item: "vault", weight: 12 },
+        { item: "vault", weight: 12 + vaultBoost },
         { item: "forge", weight: 8 },
       ],
       rng,
@@ -48,10 +48,10 @@ function pickNodeTypeForRow(
   return weightedPick<MapNodeType>(
     [
       { item: "combat", weight: 32 },
-      { item: "elite", weight: 16 + act * 4 + eliteBoost },
+      { item: "elite", weight: 16 + act * 4 },
       { item: "event", weight: 22 },
       { item: "forge", weight: 16 },
-      { item: "vault", weight: 14 },
+      { item: "vault", weight: 14 + vaultBoost },
     ],
     rng,
   );

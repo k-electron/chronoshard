@@ -211,6 +211,7 @@ async function bootstrap(): Promise<void> {
     onFirstInput: () => {
       if (!onboardingDismissed) {
         onboardingDismissed = true;
+        syncUi(true);
       }
     },
     onSelectSlotChange: () => {

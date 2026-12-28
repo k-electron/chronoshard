@@ -51,8 +51,8 @@
 
   /* Sizing tokens (tuned smaller under compact media query for 1024×600) */
   --safe-pad: 12px;
-  --card-w: 158px;
-  --card-h: 112px;
+  --card-w: 168px;
+  --card-h: 106px;
 }
 
 *,
@@ -553,7 +553,7 @@ select {
   pointer-events: none;
   display: grid;
   grid-template-rows: auto 1fr auto;
-  padding: 10px 12px 10px;
+  padding: 8px 12px 6px;
   z-index: 15;
 }
 
@@ -579,7 +579,15 @@ select {
 .hp-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+}
+
+.hp-label {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #fda4af;
+  flex-shrink: 0;
 }
 
 .hp-bar-track {
@@ -863,7 +871,7 @@ select {
   flex-direction: column;
   align-items: center;
   justify-content: flex-end;
-  padding-bottom: 6px;
+  padding-bottom: 4px;
   pointer-events: none;
 }
 
@@ -871,19 +879,23 @@ select {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 5px 14px;
+  padding: 4px 13px;
   border-radius: 999px;
-  background: rgba(7, 11, 22, 0.78);
+  background: rgba(7, 11, 22, 0.8);
   border: 1px solid rgba(103, 232, 249, 0.28);
   color: var(--text-secondary);
   font-size: 11px;
   letter-spacing: 0.03em;
+  opacity: 1;
   transition: opacity 420ms var(--ease-out), transform 420ms var(--ease-out);
 }
 
 .onboarding-hint.fade-out {
   opacity: 0;
   transform: translateY(6px);
+  visibility: hidden;
+  transition: opacity 420ms var(--ease-out), transform 420ms var(--ease-out), visibility 0s linear
+    420ms;
 }
 
 /* Bottom-center Hand & Flux Dock */
@@ -983,19 +995,24 @@ select {
 
 .hand-dock {
   display: flex;
-  align-items: flex-end;
+  align-items: stretch;
   gap: 8px;
   pointer-events: auto;
 }
 
 .card-tile {
   position: relative;
+  flex: 0 0 var(--card-w);
   width: var(--card-w);
   height: var(--card-h);
+  min-height: var(--card-h);
+  max-height: var(--card-h);
+  margin: 0;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 8px 9px 7px;
+  padding: 7px 9px 6px;
+  overflow: hidden;
   border-radius: var(--radius-md);
   background: linear-gradient(165deg, rgba(16, 25, 42, 0.92) 0%, rgba(8, 12, 22, 0.95) 100%);
   border: 1.5px solid rgba(148, 200, 235, 0.24);
@@ -1032,8 +1049,11 @@ select {
 }
 
 .card-tile-empty {
+  flex: 0 0 var(--card-w);
   width: var(--card-w);
   height: var(--card-h);
+  min-height: var(--card-h);
+  max-height: var(--card-h);
   border-radius: var(--radius-md);
   border: 1px dashed rgba(148, 163, 184, 0.18);
   background: rgba(8, 12, 22, 0.34);
@@ -1106,8 +1126,10 @@ select {
 }
 
 .card-desc {
+  flex: 1 1 auto;
+  min-height: 0;
   font-size: 10.5px;
-  line-height: 1.28;
+  line-height: 1.25;
   color: var(--text-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 3;
@@ -1327,8 +1349,12 @@ select {
 }
 
 .relic-move-btn:disabled {
-  opacity: 0.25;
+  opacity: 0.22;
   cursor: default;
+}
+
+.relic-reorder-item.single .relic-move-btn {
+  opacity: 0.18;
 }
 
 /* ==========================================================================
@@ -1356,7 +1382,7 @@ select {
 }
 
 .map-edge {
-  stroke: rgba(148, 163, 184, 0.24);
+  stroke: rgba(148, 185, 220, 0.36);
   stroke-width: 2;
   fill: none;
 }
@@ -1453,7 +1479,12 @@ select {
 }
 
 .map-node.locked {
-  opacity: 0.42;
+  opacity: 0.72;
+  background: rgba(14, 22, 38, 0.94);
+}
+
+.map-node.locked .map-node-label {
+  color: #cbd5e1;
 }
 
 @keyframes nodePulse {
@@ -1795,6 +1826,12 @@ select {
   border: 1px solid var(--glass-border);
 }
 
+.save-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
 .input-row {
   display: flex;
   align-items: center;
@@ -1949,12 +1986,12 @@ select {
 @media (max-width: 1120px), (max-height: 640px) {
   :root {
     --safe-pad: 8px;
-    --card-w: 142px;
-    --card-h: 98px;
+    --card-w: 158px;
+    --card-h: 94px;
   }
 
   .hud-layer {
-    padding: 7px 9px 7px;
+    padding: 6px 9px 5px;
   }
 
   .hud-vitals {
@@ -1988,8 +2025,42 @@ select {
     font-size: 10px;
   }
 
+  .hud-center {
+    padding-bottom: 5px;
+  }
+
+  .onboarding-hint {
+    padding: 2px 10px;
+    gap: 7px;
+    font-size: 9.5px;
+    line-height: 1.2;
+  }
+
+  .onboarding-hint .kbd {
+    padding: 1px 4px;
+    min-width: 17px;
+    font-size: 8.5px;
+  }
+
   .card-tile {
     padding: 6px 7px 5px;
+  }
+
+  .card-head {
+    gap: 4px;
+  }
+
+  .card-hotkey {
+    width: 16px;
+    height: 16px;
+    font-size: 9px;
+  }
+
+  .card-cost {
+    min-width: 21px;
+    height: 18px;
+    padding: 0 4px;
+    font-size: 9.5px;
   }
 
   .card-desc {
@@ -1999,6 +2070,7 @@ select {
 
   .card-name {
     font-size: 10.5px;
+    letter-spacing: -0.02em;
   }
 
   .hud-side-cluster {

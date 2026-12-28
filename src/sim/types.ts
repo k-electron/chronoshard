@@ -584,6 +584,7 @@ export interface AspectDef {
 export interface DailyModifier {
   date: string;
   seed: number;
+  seedCode?: string;
   modifierId: string;
   modifierName: string;
   modifierDesc: string;

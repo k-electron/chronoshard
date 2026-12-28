@@ -1,6 +1,16 @@
 import type { InputState } from "../sim/types.js";
 
-const BUFFER_WINDOW_MS = 120;
+const STALE_INPUT_MS = 1200;
+const MAX_CAST_QUEUE = 4;
+
+interface BufferedPress {
+  readonly at: number;
+  seen: boolean;
+}
+
+interface BufferedCastPress extends BufferedPress {
+  readonly slot: number;
+}
 
 export interface InputControllerOptions {
   readonly isCombatActive: () => boolean;
@@ -26,10 +36,9 @@ export class InputController {
   private pointerClientX = window.innerWidth * 0.5;
   private pointerClientY = window.innerHeight * 0.5;
 
-  private dashBufferedAt = Number.NEGATIVE_INFINITY;
-  private castBufferedAt = Number.NEGATIVE_INFINITY;
-  private castBufferedSlot: number | null = null;
-  private fireBufferedAt = Number.NEGATIVE_INFINITY;
+  private dashPending: BufferedPress | null = null;
+  private castQueue: BufferedCastPress[] = [];
+  private firePending: BufferedPress | null = null;
   private selectedSlot: number | null = null;
 
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
@@ -77,10 +86,9 @@ export class InputController {
 
   public clearAll(): void {
     this.heldKeys.clear();
-    this.dashBufferedAt = Number.NEGATIVE_INFINITY;
-    this.castBufferedAt = Number.NEGATIVE_INFINITY;
-    this.castBufferedSlot = null;
-    this.fireBufferedAt = Number.NEGATIVE_INFINITY;
+    this.dashPending = null;
+    this.castQueue = [];
+    this.firePending = null;
   }
 
   public setSelectedSlot(slot: number | null): void {
@@ -95,8 +103,10 @@ export class InputController {
   public queueCastSlot(slot: number): void {
     if (!this.opts.isCombatActive() || this.opts.isPaused()) return;
     if (slot < 0 || slot > 3) return;
-    this.castBufferedSlot = slot;
-    this.castBufferedAt = performance.now();
+    if (this.castQueue.length >= MAX_CAST_QUEUE) {
+      this.castQueue.shift();
+    }
+    this.castQueue.push({ slot, at: performance.now(), seen: false });
     this.opts.onFirstInput?.();
   }
 
@@ -135,26 +145,37 @@ export class InputController {
     }
 
     let dashPressed = false;
-    if (now - this.dashBufferedAt <= BUFFER_WINDOW_MS) {
-      dashPressed = true;
-      this.dashBufferedAt = Number.NEGATIVE_INFINITY;
+    if (this.dashPending) {
+      if (!this.dashPending.seen || now - this.dashPending.at <= STALE_INPUT_MS) {
+        dashPressed = true;
+      }
+      this.dashPending = null;
     }
 
     let castSlot: number | null = null;
-    if (this.castBufferedSlot !== null && now - this.castBufferedAt <= BUFFER_WINDOW_MS) {
-      castSlot = this.castBufferedSlot;
-      this.castBufferedSlot = null;
-      this.castBufferedAt = Number.NEGATIVE_INFINITY;
+    while (this.castQueue.length > 0) {
+      const next = this.castQueue.shift();
+      if (next && (!next.seen || now - next.at <= STALE_INPUT_MS)) {
+        castSlot = next.slot;
+        break;
+      }
+    }
+    // Mark remaining queued casts as seen on this un-paused tick (they still get
+    // consecutive frames to fire as long as they stay within STALE_INPUT_MS).
+    for (const queued of this.castQueue) {
+      queued.seen = true;
     }
 
     let firePressed = false;
-    if (now - this.fireBufferedAt <= BUFFER_WINDOW_MS) {
-      if (this.selectedSlot !== null && castSlot === null) {
-        castSlot = this.selectedSlot;
-      } else {
-        firePressed = true;
+    if (this.firePending) {
+      if (!this.firePending.seen || now - this.firePending.at <= STALE_INPUT_MS) {
+        if (this.selectedSlot !== null && castSlot === null) {
+          castSlot = this.selectedSlot;
+        } else {
+          firePressed = true;
+        }
       }
-      this.fireBufferedAt = Number.NEGATIVE_INFINITY;
+      this.firePending = null;
     }
 
     return {
@@ -223,7 +244,7 @@ export class InputController {
     if (!combat || paused) return;
 
     if (e.code === "Space" || e.code === "ShiftLeft" || e.code === "ShiftRight") {
-      this.dashBufferedAt = performance.now();
+      this.dashPending = { at: performance.now(), seen: false };
       this.opts.onFirstInput?.();
       return;
     }
@@ -253,7 +274,7 @@ export class InputController {
     this.pointerClientX = e.clientX;
     this.pointerClientY = e.clientY;
     if (!this.opts.isCombatActive() || this.opts.isPaused()) return;
-    this.fireBufferedAt = performance.now();
+    this.firePending = { at: performance.now(), seen: false };
     this.opts.onFirstInput?.();
   }
 }

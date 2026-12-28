@@ -591,7 +591,7 @@ export function renderSanctumOverlayHtml(save: SanctumSave, exportedCode: string
                   <input id="sanctum-callsign" class="text-input" type="text" maxlength="18" value="${escapeHtml(save.callsign)}" placeholder="Callsign" />
                   <button type="button" class="btn btn-ghost btn-sm" data-action="save-callsign">Set</button>
                 </div>
-                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <div class="save-actions-grid">
                   <button type="button" class="btn btn-ghost btn-sm" data-action="export-save">Export Code</button>
                   <button type="button" class="btn btn-ghost btn-sm" data-action="import-save">Import Code</button>
                   <button type="button" class="btn btn-primary btn-sm" data-action="cloud-push">Cloud Save</button>
