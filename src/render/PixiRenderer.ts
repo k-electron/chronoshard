@@ -39,6 +39,17 @@ export interface PreviewCardSpec {
   element: ElementType;
 }
 
+export interface PerfSnapshot {
+  readonly fps: number;
+  readonly avgMs: number;
+  readonly p95Ms: number;
+  readonly enemies: number;
+  readonly projectiles: number;
+  readonly hazards: number;
+  readonly particles: number;
+  readonly backend: string;
+}
+
 interface Particle {
   active: boolean;
   x: number;
@@ -157,6 +168,18 @@ const SLOT_COLORS = [
   PALETTE.violetBright,
   PALETTE.emeraldBright,
 ];
+
+const ARENA_CORNERS: readonly (readonly [number, number])[] = [
+  [18, 18],
+  [ARENA_WIDTH - 18, 18],
+  [ARENA_WIDTH - 18, ARENA_HEIGHT - 18],
+  [18, ARENA_HEIGHT - 18],
+];
+const LASER_CHEVRON_RADII: readonly number[] = [118, 224];
+const SUMMON_NODE_OFFSETS: readonly number[] = [0.65, -0.65];
+const VENT_GRATE_OFFSETS: readonly number[] = [-0.32, 0, 0.32];
+const PLAYER_WING_COS = Math.cos(2.05);
+const PLAYER_WING_SIN = Math.sin(2.05);
 
 function drawHex(cx: number, cy: number, r: number, angle = 0): number[] {
   const pts: number[] = [];
@@ -295,6 +318,16 @@ export class PixiRenderer {
   private dustMotes: DustMote[] = [];
 
   private rngState = 0x51a7c3d1;
+
+  // Zero-allocation 60-sample frame-time ring buffer & scratch sort buffer
+  private readonly frameTimesMs = new Float32Array(60);
+  private readonly frameSortBuf = new Float32Array(60);
+  private frameSampleIdx = 0;
+  private frameSampleCount = 0;
+  private lastRenderPerfNow = 0;
+
+  // Bounded cache avoiding per-frame hex string slicing & parseInt allocations
+  private readonly hexColorCache = new Map<string, number>();
 
   constructor() {
     this.initPools();
@@ -600,6 +633,63 @@ export class PixiRenderer {
     return this.backend;
   }
 
+  getPerfSnapshot(arena: ArenaState | null): PerfSnapshot {
+    const count = this.frameSampleCount;
+    let avgMs = 0;
+    let p95Ms = 0;
+
+    if (count > 0) {
+      let sum = 0;
+      for (let i = 0; i < count; i += 1) {
+        const sample = this.frameTimesMs[i] ?? 0;
+        this.frameSortBuf[i] = sample;
+        sum += sample;
+      }
+      avgMs = sum / count;
+
+      // In-place insertion sort on preallocated Float32Array (zero heap allocations)
+      for (let i = 1; i < count; i += 1) {
+        const key = this.frameSortBuf[i] ?? 0;
+        let j = i - 1;
+        while (j >= 0 && (this.frameSortBuf[j] ?? 0) > key) {
+          this.frameSortBuf[j + 1] = this.frameSortBuf[j] ?? 0;
+          j -= 1;
+        }
+        this.frameSortBuf[j + 1] = key;
+      }
+      p95Ms = this.frameSortBuf[Math.min(count - 1, Math.floor(count * 0.95))] ?? 0;
+    }
+
+    const fps = avgMs > 0.01 ? Math.round(1000 / avgMs) : 0;
+
+    let activeParticles = 0;
+    for (let i = 0; i < this.particles.length; i += 1) {
+      if (this.particles[i]?.active) activeParticles += 1;
+    }
+
+    return {
+      fps,
+      avgMs,
+      p95Ms,
+      enemies: arena ? arena.enemies.length : 0,
+      projectiles: arena ? arena.projectiles.length : 0,
+      hazards: arena ? arena.hazards.length : 0,
+      particles: activeParticles,
+      backend: this.backend,
+    };
+  }
+
+  private resolveColor(color: string, fallback: number): number {
+    const cached = this.hexColorCache.get(color);
+    if (cached !== undefined) return cached;
+    const parsed = parseHexColor(color, -1);
+    if (parsed === -1) return fallback;
+    if (this.hexColorCache.size < 256) {
+      this.hexColorCache.set(color, parsed);
+    }
+    return parsed;
+  }
+
   private updateViewportTransform(): void {
     if (!this.app) return;
     const w = Math.max(1, this.app.screen.width);
@@ -633,13 +723,6 @@ export class PixiRenderer {
     return {
       x: clamp(wx, 0, ARENA_WIDTH),
       y: clamp(wy, 0, ARENA_HEIGHT),
-    };
-  }
-
-  private worldToScreen(wx: number, wy: number): { x: number; y: number } {
-    return {
-      x: this.fitOffsetX + wx * this.fitScale,
-      y: this.fitOffsetY + wy * this.fitScale,
     };
   }
 
@@ -1202,6 +1285,17 @@ export class PixiRenderer {
   ): void {
     if (this.destroyed || !this.app) return;
 
+    const now = performance.now();
+    if (this.lastRenderPerfNow > 0) {
+      const clampedMs = clamp(now - this.lastRenderPerfNow, 0.1, 250);
+      this.frameTimesMs[this.frameSampleIdx] = clampedMs;
+      this.frameSampleIdx = (this.frameSampleIdx + 1) % this.frameTimesMs.length;
+      if (this.frameSampleCount < this.frameTimesMs.length) {
+        this.frameSampleCount += 1;
+      }
+    }
+    this.lastRenderPerfNow = now;
+
     const dt = clamp(realDt, 0, 0.05);
     this.updateViewportTransform();
 
@@ -1591,14 +1685,8 @@ export class PixiRenderer {
     });
 
     // Pulsing corner prism pylons
-    const corners: readonly [number, number][] = [
-      [18, 18],
-      [ARENA_WIDTH - 18, 18],
-      [ARENA_WIDTH - 18, ARENA_HEIGHT - 18],
-      [18, ARENA_HEIGHT - 18],
-    ];
-    for (let i = 0; i < corners.length; i += 1) {
-      const c = corners[i];
+    for (let i = 0; i < ARENA_CORNERS.length; i += 1) {
+      const c = ARENA_CORNERS[i];
       if (!c) continue;
       const [px, py] = c;
       g.circle(px, py, 14 + pulse * 3).fill({ color: borderCol, alpha: 0.12 });
@@ -1932,7 +2020,7 @@ export class PixiRenderer {
               });
 
             // Sweep direction chevrons along two arcs
-            for (const chevR of [118, 224]) {
+            for (const chevR of LASER_CHEVRON_RADII) {
               for (let c = 0; c < 3; c += 1) {
                 const frac = 0.2 + c * 0.3;
                 const ca = beamAngle + sweepSpan * sweepDir * frac;
@@ -2156,7 +2244,7 @@ export class PixiRenderer {
               .stroke({ color: PALETTE.violetBright, width: 2, alpha: 0.75 });
           }
           // Spawn-node diamond hints matching shardling positions
-          for (const side of [0.65, -0.65]) {
+          for (const side of SUMMON_NODE_OFFSETS) {
             const sa = enemy.telegraphAngle + side;
             drawDiamond(
               g,
@@ -2174,7 +2262,7 @@ export class PixiRenderer {
   }
 
   private drawHazard(g: Graphics, hz: Hazard, time: number): void {
-    const col = parseHexColor(hz.color, getElementColor(hz.element));
+    const col = this.resolveColor(hz.color, getElementColor(hz.element));
     const ratio = hz.maxLife > 0 ? clamp(hz.life / hz.maxLife, 0, 1) : 1;
     const pulse = 0.78 + 0.22 * Math.sin(time * 9 + hz.x * 0.05);
 
@@ -2597,7 +2685,7 @@ export class PixiRenderer {
 
         // Industrial dark metallic vent grate bars
         const grateHalf = r * 0.62;
-        for (const offset of [-0.32, 0, 0.32]) {
+        for (const offset of VENT_GRATE_OFFSETS) {
           const gy = topY + r * offset;
           const chord = Math.sqrt(Math.max(0, grateHalf * grateHalf - (r * offset) ** 2));
           g.moveTo(p.x - chord, gy)
@@ -2871,17 +2959,19 @@ export class PixiRenderer {
     const s = Math.sin(angle);
     const sx = this.playerScaleX;
     const sy = this.playerScaleY;
-    const xform = (lx: number, ly: number): [number, number] => {
-      const rx = lx * sx;
-      const ry = ly * sy;
-      return [pl.x + rx * c - ry * s, pl.y + rx * s + ry * c];
-    };
-    const [p0x, p0y] = xform(r * 1.24, 0);
-    const [p1x, p1y] = xform(Math.cos(2.05) * r * 0.98, Math.sin(2.05) * r * 0.98);
-    const [p2x, p2y] = xform(-r * 0.58, 0);
-    const [p3x, p3y] = xform(Math.cos(-2.05) * r * 0.98, Math.sin(-2.05) * r * 0.98);
-    const bodyPts = [p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y];
-    g.poly(bodyPts, true)
+    const p0lx = r * 1.24 * sx;
+    const p0x = pl.x + p0lx * c;
+    const p0y = pl.y + p0lx * s;
+    const p1lx = PLAYER_WING_COS * r * 0.98 * sx;
+    const p1ly = PLAYER_WING_SIN * r * 0.98 * sy;
+    const p1x = pl.x + p1lx * c - p1ly * s;
+    const p1y = pl.y + p1lx * s + p1ly * c;
+    const p2lx = -r * 0.58 * sx;
+    const p2x = pl.x + p2lx * c;
+    const p2y = pl.y + p2lx * s;
+    const p3x = pl.x + p1lx * c + p1ly * s;
+    const p3y = pl.y + p1lx * s - p1ly * c;
+    g.poly([p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y], true)
       .fill({ color: PALETTE.obsidianLight, alpha: 0.96 * bodyAlpha })
       .stroke({ color: PALETTE.cyanBright, width: 2.4, alpha: bodyAlpha });
 
@@ -2890,8 +2980,8 @@ export class PixiRenderer {
     g.fill({ color: PALETTE.cyanCore, alpha: 0.94 * bodyAlpha });
 
     // Bright directional visor
-    const [visorX, visorY] = xform(r * 0.56, 0);
-    drawDiamond(g, visorX, visorY, r * 0.3, angle);
+    const visorLx = r * 0.56 * sx;
+    drawDiamond(g, pl.x + visorLx * c, pl.y + visorLx * s, r * 0.3, angle);
     g.fill({ color: PALETTE.white, alpha: bodyAlpha });
   }
 
@@ -2905,7 +2995,10 @@ export class PixiRenderer {
       const speed = Math.hypot(p.vx, p.vy);
       const dx = speed > 0.01 ? p.vx / speed : 1;
       const dy = speed > 0.01 ? p.vy / speed : 0;
-      const col = parseHexColor(p.color, p.fromPlayer ? PALETTE.cyanBright : PALETTE.crimsonCore);
+      const col = this.resolveColor(
+        p.color,
+        p.fromPlayer ? PALETTE.cyanBright : PALETTE.crimsonCore,
+      );
 
       if (p.fromPlayer) {
         const tailLen = p.isCrit ? 28 : 20;
@@ -3019,8 +3112,10 @@ export class PixiRenderer {
         g.fill({ color: p.color, alpha: 0.95 * k });
       } else if (p.shape === "spark") {
         const len = s * 2.4;
-        g.moveTo(p.x - Math.cos(p.angle) * len, p.y - Math.sin(p.angle) * len)
-          .lineTo(p.x + Math.cos(p.angle) * len, p.y + Math.sin(p.angle) * len)
+        const dx = Math.cos(p.angle) * len;
+        const dy = Math.sin(p.angle) * len;
+        g.moveTo(p.x - dx, p.y - dy)
+          .lineTo(p.x + dx, p.y + dy)
           .stroke({ color: p.color, width: Math.max(1, s * 0.45), alpha: 0.92 * k });
       } else {
         g.circle(p.x, p.y, s).fill({ color: p.color, alpha: 0.85 * k });
@@ -3157,9 +3252,8 @@ export class PixiRenderer {
 
     // Crisp un-shaken geometric aim reticle in combat
     if (inCombat) {
-      const pos = this.worldToScreen(aimWorldX, aimWorldY);
-      const rx = pos.x;
-      const ry = pos.y;
+      const rx = this.fitOffsetX + aimWorldX * this.fitScale;
+      const ry = this.fitOffsetY + aimWorldY * this.fitScale;
       const col =
         selectedSlot !== null
           ? (SLOT_COLORS[selectedSlot % SLOT_COLORS.length] ?? PALETTE.cyanBright)
@@ -3201,6 +3295,10 @@ export class PixiRenderer {
     if (this.destroyed) return;
     this.destroyed = true;
     this.calloutQueue.length = 0;
+    this.frameSampleIdx = 0;
+    this.frameSampleCount = 0;
+    this.lastRenderPerfNow = 0;
+    this.hexColorCache.clear();
 
     if (this.app) {
       try {

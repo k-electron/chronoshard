@@ -9,32 +9,58 @@ import {
   pushCloudSave,
   submitRun,
 } from "./net/api.js";
+import {
+  checkExistingPuterSession,
+  readPuterActiveRun,
+  readPuterCloudSave,
+  signInWithPuter,
+  signOutFromPuter,
+  writePuterActiveRun,
+  writePuterCloudSave,
+} from "./net/puterSync.js";
 import { PixiRenderer, type PreviewCardSpec } from "./render/index.js";
 import {
+  ACTION_META,
+  type CloudSaveEnvelope,
+  type CloudSyncDecision,
+  SAFE_RESUME_SCREENS,
+  type SyncMeta,
   advanceTutorialStage,
+  buildCloudEnvelope,
   chooseCardReward,
   chooseEventOption,
   claimRelicReward,
   claimVaultRelic,
+  clearActiveRun,
   completeTutorial,
+  createDefaultSyncMeta,
   createRun,
   createTutorialRun,
+  evaluateCloudSync,
   exportSaveCode,
   forgePurgeCard,
   forgeRerollRelic,
   forgeUpgradeCard,
+  formatKeyCodeLabel,
   getAspectLoadoutDef,
   getCardDef,
   getCardStats,
   getSelectableNodeIds,
   importSaveCode,
+  loadActiveRun,
   loadSave,
+  loadSyncMeta,
+  mergeSavesSmart,
   migrateSave,
+  persistActiveRun,
   persistSave,
+  persistSyncMeta,
   proceedToMap,
   purchaseUpgrade,
+  rebindAction,
   recordRunResult,
   reorderRelic,
+  resolveKeyBindings,
   selectAscension,
   selectAspect,
   selectAspectLoadout,
@@ -47,6 +73,7 @@ import {
   validateSave,
 } from "./sim/index.js";
 import type {
+  ActionId,
   AspectId,
   AspectLoadoutId,
   GameSettings,
@@ -56,8 +83,14 @@ import type {
   ScreenId,
 } from "./sim/types.js";
 import type { CodexElementFilter, CodexRelicFilter, CodexTab } from "./ui/codex.js";
-import { InputController } from "./ui/input.js";
-import type { DeckViewKind, ForgeTab } from "./ui/overlays.js";
+import { InputController, type InputDevice } from "./ui/input.js";
+import type {
+  CloudConflictState,
+  CloudUiStatus,
+  DeckViewKind,
+  ForgeTab,
+  ResumableRunInfo,
+} from "./ui/overlays.js";
 import { type SubmitScoreState, UiManager, type UiSnapshot } from "./ui/renderer.js";
 
 const FIXED_DT = 1 / 60;
@@ -87,6 +120,13 @@ interface DebugHandle {
   readonly codexOpen: boolean;
   readonly settingsOpen: boolean;
   readonly deckOpen: boolean;
+  readonly conflictOpen: boolean;
+  readonly hasResumableRun: boolean;
+  readonly cloudState: CloudUiStatus["state"];
+  readonly cloudUsername: string | null;
+  readonly inputDevice: InputDevice;
+  readonly dashBinding: string;
+  readonly showPerfHud: boolean;
   readonly playerPos: { readonly x: number; readonly y: number } | null;
   readonly enemyCount: number;
   readonly enemies: readonly {
@@ -171,6 +211,8 @@ async function bootstrap(): Promise<void> {
     ensureValidProfileId(save);
     persistSave(save, storage);
   }
+  let syncMeta: SyncMeta = loadSyncMeta(storage);
+  let resumableRun: RunState | null = loadActiveRun(storage);
 
   const audio = new AudioEngine();
   const renderer = new PixiRenderer();
@@ -216,13 +258,58 @@ async function bootstrap(): Promise<void> {
   let tutorialCompletionHandled = false;
   let hoveredCardSlot: number | null = null;
 
+  let cloudStatus: CloudUiStatus = {
+    state: syncMeta.provider === "puter" && syncMeta.autoSyncOptIn ? "loading" : "guest",
+    username: syncMeta.provider === "puter" ? syncMeta.username : null,
+    lastSyncedAt: syncMeta.lastSyncedAt,
+    revision: syncMeta.baseRevision,
+    message: null,
+  };
+  let pendingConflict: {
+    decision: Extract<CloudSyncDecision, { action: "conflict" }>;
+    ui: CloudConflictState;
+  } | null = null;
+  let cloudConflictOpen = false;
+  let rebindingAction: ActionId | null = null;
+  let rebindMessage: string | null = null;
+  let inputDevice: InputDevice = "keyboard";
+  let perfText = "";
+  let lastPerfUpdateMs = 0;
+  let autosaveTimer: number | null = null;
+  let cloudSyncInFlight = false;
+
   const isAnyModalOpen = (): boolean =>
     paused ||
     leaderboardOpen ||
     codexOpen ||
     settingsOpen ||
+    cloudConflictOpen ||
     deckView !== null ||
     Boolean(run?.mode === "tutorial" && run.tutorial?.completed);
+
+  const generateSaveId = (): string =>
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `sv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+
+  const getDeviceLabel = (): string => {
+    const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+    if (/Mobile|Android|iPhone|iPad/i.test(ua)) return "Mobile Browser";
+    return "Desktop Browser";
+  };
+
+  const getResumableRunInfo = (): ResumableRunInfo | null => {
+    if (!resumableRun) return null;
+    if (resumableRun.mode === "tutorial") return null;
+    return {
+      act: resumableRun.act,
+      floor: resumableRun.floor,
+      aspect: resumableRun.aspect,
+      hp: resumableRun.hp,
+      maxHp: resumableRun.maxHp,
+      mode: resumableRun.mode,
+    };
+  };
 
   const applyAllSettings = (): void => {
     audio.setVolumes(
@@ -250,13 +337,28 @@ async function bootstrap(): Promise<void> {
   const input = new InputController({
     isCombatActive: () => screen === "combat" && run?.arena != null,
     isPaused: () => isAnyModalOpen(),
+    getPlayerWorldPos: () => (run?.arena ? { x: run.arena.player.x, y: run.arena.player.y } : null),
+    onInputDeviceChange: (device) => {
+      inputDevice = device;
+      syncUi(true);
+    },
     onPauseToggle: () => {
+      if (cloudConflictOpen) {
+        cloudConflictOpen = false;
+        syncUi(true);
+        return;
+      }
       if (codexOpen) {
         codexOpen = false;
         syncUi(true);
         return;
       }
       if (settingsOpen) {
+        if (input.isCapturingRebind()) {
+          input.cancelRebindCapture();
+        }
+        rebindingAction = null;
+        rebindMessage = null;
         settingsOpen = false;
         syncUi(true);
         return;
@@ -283,6 +385,8 @@ async function bootstrap(): Promise<void> {
       audio.playUiClick();
       codexOpen = !codexOpen;
       if (codexOpen) {
+        if (input.isCapturingRebind()) input.cancelRebindCapture();
+        rebindingAction = null;
         settingsOpen = false;
         deckView = null;
         input.clearAll();
@@ -295,6 +399,8 @@ async function bootstrap(): Promise<void> {
       audio.playUiClick();
       deckView = deckView === null ? "deck" : null;
       if (deckView !== null) {
+        if (input.isCapturingRebind()) input.cancelRebindCapture();
+        rebindingAction = null;
         codexOpen = false;
         settingsOpen = false;
         input.clearAll();
@@ -320,6 +426,7 @@ async function bootstrap(): Promise<void> {
       return renderer.screenToWorld(clientX, clientY);
     },
   });
+  input.setBindings(save.settings.keyBindings);
 
   if (backend !== "error") {
     input.attach(renderer.getCanvas());
@@ -353,13 +460,228 @@ async function bootstrap(): Promise<void> {
     settingsOpen,
     deckView,
     tutorialBonusGranted,
+    resumableRun: getResumableRunInfo(),
+    cloudStatus,
+    cloudConflict: cloudConflictOpen && pendingConflict ? pendingConflict.ui : null,
+    rebindingAction,
+    rebindMessage,
+    inputDevice,
+    perfText,
   });
+
+  const isPuterSyncEnabled = (): boolean =>
+    syncMeta.provider === "puter" && syncMeta.autoSyncOptIn && cloudStatus.username !== null;
+
+  const saveActiveRunBoundary = (currentRun: RunState | null): void => {
+    if (!currentRun || currentRun.mode === "tutorial") return;
+    if (!SAFE_RESUME_SCREENS.includes(currentRun.screen)) return;
+    if (currentRun.hp <= 0 || currentRun.summary !== null) return;
+    if (persistActiveRun(currentRun, storage)) {
+      resumableRun = { ...currentRun, arena: null };
+      if (isPuterSyncEnabled()) {
+        void writePuterActiveRun(resumableRun);
+      }
+    }
+  };
+
+  const clearActiveRunBoundary = (): void => {
+    clearActiveRun(storage);
+    resumableRun = null;
+    if (isPuterSyncEnabled()) {
+      void writePuterActiveRun(null);
+    }
+  };
+
+  const commitCloudUpload = async (
+    targetSave: SanctumSave,
+    baseRevision: number,
+  ): Promise<{ ok: true; envelope: CloudSaveEnvelope } | { ok: false; error: string }> => {
+    const nextRev = Math.max(1, Math.floor(baseRevision) + 1);
+    const envelope = buildCloudEnvelope(
+      targetSave,
+      nextRev,
+      generateSaveId(),
+      new Date().toISOString(),
+      getDeviceLabel(),
+    );
+    const res = await writePuterCloudSave(envelope);
+    if (!res.ok) {
+      cloudStatus = {
+        ...cloudStatus,
+        state: "error",
+        message: res.error,
+      };
+      syncUi(true);
+      return res;
+    }
+    syncMeta = {
+      provider: "puter",
+      username: cloudStatus.username ?? syncMeta.username,
+      baseRevision: envelope.revision,
+      lastSaveId: envelope.saveId,
+      lastSyncedAt: envelope.updatedAt,
+      autoSyncOptIn: true,
+    };
+    persistSyncMeta(syncMeta, storage);
+    cloudStatus = {
+      state: "synced",
+      username: syncMeta.username,
+      lastSyncedAt: envelope.updatedAt,
+      revision: envelope.revision,
+      message: null,
+    };
+    return { ok: true, envelope };
+  };
+
+  const applyDownloadedCloud = (envelope: CloudSaveEnvelope): void => {
+    save = envelope.save;
+    ensureValidProfileId(save);
+    persistSave(save, storage);
+    input.setBindings(save.settings.keyBindings);
+    applyAllSettings();
+    syncMeta = {
+      provider: "puter",
+      username: cloudStatus.username ?? syncMeta.username,
+      baseRevision: envelope.revision,
+      lastSaveId: envelope.saveId,
+      lastSyncedAt: envelope.updatedAt,
+      autoSyncOptIn: true,
+    };
+    persistSyncMeta(syncMeta, storage);
+    cloudStatus = {
+      state: "synced",
+      username: syncMeta.username,
+      lastSyncedAt: envelope.updatedAt,
+      revision: envelope.revision,
+      message: null,
+    };
+  };
+
+  const reconcilePuterCloudSave = async (interactive: boolean): Promise<void> => {
+    if (cloudSyncInFlight) return;
+    cloudSyncInFlight = true;
+    cloudStatus = { ...cloudStatus, state: "syncing", message: null };
+    syncUi(true);
+
+    try {
+      const readRes = await readPuterCloudSave();
+      if (!readRes.ok) {
+        cloudStatus = {
+          ...cloudStatus,
+          state: "error",
+          message: readRes.error,
+        };
+        if (interactive) {
+          ui.showToast(`Puter sync error: ${readRes.error}`, "danger");
+        }
+        syncUi(true);
+        return;
+      }
+
+      const decision = evaluateCloudSync(save, syncMeta, readRes.envelope);
+      if (decision.action === "upload_local") {
+        const upRes = await commitCloudUpload(
+          save,
+          readRes.envelope?.revision ?? syncMeta.baseRevision,
+        );
+        if (upRes.ok) {
+          if (interactive) ui.showToast("Local save synced to Puter Cloud!", "success");
+          if (resumableRun) void writePuterActiveRun(resumableRun);
+        } else if (interactive) {
+          ui.showToast(`Cloud upload failed: ${upRes.error}`, "danger");
+        }
+        syncUi(true);
+        return;
+      }
+
+      if (decision.action === "download_cloud") {
+        pendingConflict = null;
+        cloudConflictOpen = false;
+        applyDownloadedCloud(decision.remote);
+        if (!resumableRun) {
+          const remoteRun = await readPuterActiveRun();
+          if (remoteRun && persistActiveRun(remoteRun, storage)) {
+            resumableRun = remoteRun;
+          }
+        }
+        if (interactive) ui.showToast("Puter Cloud save loaded!", "success");
+        syncUi(true);
+        return;
+      }
+
+      if (decision.action === "up_to_date") {
+        pendingConflict = null;
+        cloudConflictOpen = false;
+        syncMeta = {
+          provider: "puter",
+          username: cloudStatus.username ?? syncMeta.username,
+          baseRevision: decision.remote.revision,
+          lastSaveId: decision.remote.saveId,
+          lastSyncedAt: decision.remote.updatedAt,
+          autoSyncOptIn: true,
+        };
+        persistSyncMeta(syncMeta, storage);
+        cloudStatus = {
+          state: "synced",
+          username: syncMeta.username,
+          lastSyncedAt: decision.remote.updatedAt,
+          revision: decision.remote.revision,
+          message: null,
+        };
+        if (!resumableRun) {
+          const remoteRun = await readPuterActiveRun();
+          if (remoteRun && persistActiveRun(remoteRun, storage)) {
+            resumableRun = remoteRun;
+          }
+        }
+        if (interactive) ui.showToast("Cloud save is already up to date.", "success");
+        syncUi(true);
+        return;
+      }
+
+      // Conflict detected — never silently overwrite either side!
+      pendingConflict = {
+        decision,
+        ui: {
+          localSummary: decision.localSummary,
+          remoteSummary: decision.remoteSummary,
+          reason: decision.reason,
+          deviceLabel: decision.remote.deviceLabel,
+        },
+      };
+      cloudConflictOpen = true;
+      cloudStatus = {
+        ...cloudStatus,
+        state: "conflict",
+        message: "Resolve conflict to resume sync",
+      };
+      audio.playUiClick();
+      syncUi(true);
+    } finally {
+      cloudSyncInFlight = false;
+    }
+  };
+
+  const schedulePuterAutosave = (): void => {
+    if (!isPuterSyncEnabled() || pendingConflict) return;
+    if (autosaveTimer !== null) {
+      window.clearTimeout(autosaveTimer);
+    }
+    autosaveTimer = window.setTimeout(() => {
+      autosaveTimer = null;
+      if (isPuterSyncEnabled() && !pendingConflict) {
+        void reconcilePuterCloudSave(false);
+      }
+    }, 1200);
+  };
 
   const handleSummaryArrival = (): void => {
     if (!run || !run.summary || recordedCurrentSummary || run.mode === "tutorial") return;
     recordedCurrentSummary = true;
     recordRunResult(save, run.summary);
     persistSave(save, storage);
+    clearActiveRunBoundary();
+    schedulePuterAutosave();
     submitState = { status: "idle", message: "" };
   };
 
@@ -368,6 +690,7 @@ async function bootstrap(): Promise<void> {
     tutorialCompletionHandled = true;
     tutorialBonusGranted = completeTutorial(save);
     persistSave(save, storage);
+    schedulePuterAutosave();
     audio.playRewardSelect();
     if (tutorialBonusGranted) {
       ui.showToast("Tutorial Complete! +50 Chronodust awarded!", "amber", 4000);
@@ -395,10 +718,16 @@ async function bootstrap(): Promise<void> {
   };
 
   const closeAllModals = (): void => {
+    if (input.isCapturingRebind()) {
+      input.cancelRebindCapture();
+    }
+    rebindingAction = null;
+    rebindMessage = null;
     paused = false;
     leaderboardOpen = false;
     codexOpen = false;
     settingsOpen = false;
+    cloudConflictOpen = false;
     deckView = null;
     hoveredCardSlot = null;
   };
@@ -437,6 +766,37 @@ async function bootstrap(): Promise<void> {
       startTimeMs: Date.now(),
     });
     screen = run.screen;
+    saveActiveRunBoundary(run);
+    syncUi(true);
+  };
+
+  const resumeSavedRun = (): void => {
+    const savedRun = loadActiveRun(storage) ?? resumableRun;
+    if (!savedRun || savedRun.mode === "tutorial") {
+      ui.showToast("No resumable run found.", "amber");
+      resumableRun = null;
+      syncUi(true);
+      return;
+    }
+    audio.unlock();
+    audio.playUiClick();
+    closeAllModals();
+    clearTransientVfx();
+    recordedCurrentSummary = false;
+    tutorialCompletionHandled = false;
+    tutorialBonusGranted = false;
+    onboardingDismissed = false;
+    forgeTab = "upgrade";
+    submitState = { status: "idle", message: "" };
+    lastRunMode = savedRun.mode;
+    input.clearAll();
+    input.setSelectedSlot(null);
+    run = { ...savedRun, arena: null };
+    screen = run.screen;
+    ui.showToast(
+      `Resumed Act ${run.act}${run.floor > 0 ? `-${run.floor}` : " · Start"}.`,
+      "success",
+    );
     syncUi(true);
   };
 
@@ -460,6 +820,7 @@ async function bootstrap(): Promise<void> {
     onPlayStandard: () => startNewRun("standard"),
     onPlayDaily: () => startNewRun("daily"),
     onPlayTutorial: () => startTutorial(),
+    onContinueRun: () => resumeSavedRun(),
     onSkipTutorialStage: () => {
       if (!run || run.mode !== "tutorial") return;
       audio.unlock();
@@ -480,6 +841,7 @@ async function bootstrap(): Promise<void> {
     onBackToTitle: () => {
       audio.unlock();
       audio.playUiClick();
+      saveActiveRunBoundary(run);
       closeAllModals();
       clearTransientVfx();
       input.clearAll();
@@ -498,6 +860,9 @@ async function bootstrap(): Promise<void> {
     onOpenCodex: () => {
       audio.unlock();
       audio.playUiClick();
+      if (input.isCapturingRebind()) input.cancelRebindCapture();
+      rebindingAction = null;
+      rebindMessage = null;
       codexOpen = true;
       settingsOpen = false;
       deckView = null;
@@ -535,11 +900,17 @@ async function bootstrap(): Promise<void> {
       settingsOpen = true;
       codexOpen = false;
       deckView = null;
+      rebindMessage = null;
       input.clearAll();
       syncUi(true);
     },
     onCloseSettings: () => {
       audio.playUiClick();
+      if (input.isCapturingRebind()) {
+        input.cancelRebindCapture();
+      }
+      rebindingAction = null;
+      rebindMessage = null;
       settingsOpen = false;
       syncUi(true);
     },
@@ -547,12 +918,66 @@ async function bootstrap(): Promise<void> {
       updateSettings(save, patch);
       persistSave(save, storage);
       applyAllSettings();
+      if (patch.showPerfHud === false) {
+        perfText = "";
+      }
+      schedulePuterAutosave();
+      syncUi(true);
+    },
+    onStartRebind: (action: ActionId) => {
+      audio.unlock();
+      audio.playUiClick();
+      input.startRebindCapture(
+        (code) => {
+          const res = rebindAction(input.getBindings(), action, code);
+          if (!res.ok) {
+            rebindingAction = null;
+            rebindMessage = res.reason;
+            syncUi(true);
+            return;
+          }
+          updateSettings(save, { keyBindings: res.bindings });
+          persistSave(save, storage);
+          input.setBindings(save.settings.keyBindings);
+          schedulePuterAutosave();
+          rebindingAction = null;
+          rebindMessage = res.swappedWith
+            ? `Bound ${ACTION_META[action].label} to ${formatKeyCodeLabel(code)} (swapped with ${ACTION_META[res.swappedWith].label}).`
+            : `Bound ${ACTION_META[action].label} to ${formatKeyCodeLabel(code)}.`;
+          audio.playUiClick();
+          syncUi(true);
+        },
+        () => {
+          if (rebindingAction === action) {
+            rebindingAction = null;
+            rebindMessage = null;
+            syncUi(true);
+          }
+        },
+      );
+      rebindingAction = action;
+      rebindMessage = "Press any key (ESC to cancel)…";
+      syncUi(true);
+    },
+    onResetBindings: () => {
+      audio.playUiClick();
+      if (input.isCapturingRebind()) {
+        input.cancelRebindCapture();
+      }
+      updateSettings(save, { keyBindings: undefined });
+      persistSave(save, storage);
+      input.setBindings(undefined);
+      schedulePuterAutosave();
+      rebindingAction = null;
+      rebindMessage = "Controls reset to defaults.";
       syncUi(true);
     },
     onOpenDeck: (kind) => {
       if (!run) return;
       audio.unlock();
       audio.playUiClick();
+      if (input.isCapturingRebind()) input.cancelRebindCapture();
+      rebindingAction = null;
       deckView = kind;
       codexOpen = false;
       settingsOpen = false;
@@ -597,6 +1022,7 @@ async function bootstrap(): Promise<void> {
       audio.playUiClick();
       closeAllModals();
       clearTransientVfx();
+      clearActiveRunBoundary();
       input.clearAll();
       input.setSelectedSlot(null);
       run = null;
@@ -624,6 +1050,7 @@ async function bootstrap(): Promise<void> {
         input.clearAll();
         input.setSelectedSlot(null);
         screen = run.screen;
+        saveActiveRunBoundary(run);
         syncUi(true);
       }
     },
@@ -631,6 +1058,7 @@ async function bootstrap(): Promise<void> {
       if (!run) return;
       if (reorderRelic(run, from, to)) {
         audio.playUiClick();
+        saveActiveRunBoundary(run);
         syncUi(true);
       }
     },
@@ -638,6 +1066,7 @@ async function bootstrap(): Promise<void> {
       if (!run) return;
       if (claimRelicReward(run, relicUid)) {
         audio.playRewardSelect();
+        saveActiveRunBoundary(run);
         ui.showToast("Relic equipped to Prism Rack!", "amber");
         syncUi(true);
       }
@@ -646,6 +1075,7 @@ async function bootstrap(): Promise<void> {
       if (!run) return;
       if (claimCard(run, cardUid)) {
         audio.playRewardSelect();
+        saveActiveRunBoundary(run);
         ui.showToast("Card added to your deck.", "success");
         syncUi(true);
       }
@@ -655,7 +1085,11 @@ async function bootstrap(): Promise<void> {
       audio.playUiClick();
       skipReward(run);
       screen = run.screen;
-      handleSummaryArrival();
+      if (screen === "summary") {
+        handleSummaryArrival();
+      } else {
+        saveActiveRunBoundary(run);
+      }
       syncUi(true);
     },
     onProceedToMap: () => {
@@ -663,7 +1097,11 @@ async function bootstrap(): Promise<void> {
       audio.playUiClick();
       proceedToMap(run);
       screen = run.screen;
-      handleSummaryArrival();
+      if (screen === "summary") {
+        handleSummaryArrival();
+      } else {
+        saveActiveRunBoundary(run);
+      }
       syncUi(true);
     },
     onForgeTab: (tab) => {
@@ -675,6 +1113,7 @@ async function bootstrap(): Promise<void> {
       if (!run) return;
       if (forgeUpgradeCard(run, cardUid)) {
         audio.playRewardSelect();
+        saveActiveRunBoundary(run);
         ui.showToast("Card upgraded!", "amber");
         syncUi(true);
       }
@@ -683,6 +1122,7 @@ async function bootstrap(): Promise<void> {
       if (!run) return;
       if (forgePurgeCard(run, cardUid)) {
         audio.playUiClick();
+        saveActiveRunBoundary(run);
         ui.showToast("Card purged from deck.");
         syncUi(true);
       }
@@ -691,6 +1131,7 @@ async function bootstrap(): Promise<void> {
       if (!run) return;
       if (forgeRerollRelic(run, relicUid)) {
         audio.playRewardSelect();
+        saveActiveRunBoundary(run);
         ui.showToast("Relic reforged!", "amber");
         syncUi(true);
       }
@@ -700,6 +1141,7 @@ async function bootstrap(): Promise<void> {
       if (claimVaultRelic(run, relicUid)) {
         audio.playRewardSelect();
         screen = run.screen;
+        saveActiveRunBoundary(run);
         ui.showToast("Vault Relic claimed!", "amber");
         syncUi(true);
       }
@@ -709,6 +1151,7 @@ async function bootstrap(): Promise<void> {
       if (chooseEventOption(run, choiceId)) {
         audio.playRewardSelect();
         screen = run.screen;
+        saveActiveRunBoundary(run);
         if (run.lastEventResult) {
           ui.showToast(run.lastEventResult, "success");
         }
@@ -719,6 +1162,7 @@ async function bootstrap(): Promise<void> {
       if (selectAspect(save, aspect)) {
         audio.playUiClick();
         persistSave(save, storage);
+        schedulePuterAutosave();
         syncUi(true);
       }
     },
@@ -726,6 +1170,7 @@ async function bootstrap(): Promise<void> {
       if (unlockAspect(save, aspect)) {
         audio.playRewardSelect();
         persistSave(save, storage);
+        schedulePuterAutosave();
         ui.showToast(`Unlocked ${aspect}!`, "amber");
         syncUi(true);
       } else {
@@ -737,6 +1182,7 @@ async function bootstrap(): Promise<void> {
         const def = getAspectLoadoutDef(aspect, loadout);
         audio.playUiClick();
         persistSave(save, storage);
+        schedulePuterAutosave();
         ui.showToast(`Equipped ${def.name} loadout.`, "success");
         syncUi(true);
       }
@@ -746,6 +1192,7 @@ async function bootstrap(): Promise<void> {
         const def = getAspectLoadoutDef(aspect, loadout);
         audio.playRewardSelect();
         persistSave(save, storage);
+        schedulePuterAutosave();
         ui.showToast(`Unlocked ${def.name}!`, "amber");
         syncUi(true);
       } else {
@@ -756,6 +1203,7 @@ async function bootstrap(): Promise<void> {
       if (selectAscension(save, save.selectedAscension + delta)) {
         audio.playUiClick();
         persistSave(save, storage);
+        schedulePuterAutosave();
         syncUi(true);
       }
     },
@@ -763,6 +1211,7 @@ async function bootstrap(): Promise<void> {
       if (purchaseUpgrade(save, id)) {
         audio.playRewardSelect();
         persistSave(save, storage);
+        schedulePuterAutosave();
         syncUi(true);
       } else {
         ui.showToast("Not enough Chronodust.", "danger");
@@ -779,6 +1228,7 @@ async function bootstrap(): Promise<void> {
       }
       save.callsign = cleaned;
       persistSave(save, storage);
+      schedulePuterAutosave();
       audio.playUiClick();
       ui.showToast(`Callsign set to ${cleaned}.`, "success");
       syncUi(true);
@@ -798,6 +1248,9 @@ async function bootstrap(): Promise<void> {
         save = imported;
         ensureValidProfileId(save);
         persistSave(save, storage);
+        input.setBindings(save.settings.keyBindings);
+        applyAllSettings();
+        schedulePuterAutosave();
         exportedSaveCode = "";
         audio.playRewardSelect();
         ui.showToast("Save imported successfully!", "success");
@@ -812,9 +1265,9 @@ async function bootstrap(): Promise<void> {
       ensureValidProfileId(save);
       void pushCloudSave(save.profileId, save).then((res) => {
         if (res.ok) {
-          ui.showToast("Cloud save synced!", "success");
+          ui.showToast("D1 save synced!", "success");
         } else {
-          ui.showToast(`Cloud save failed: ${res.error}`, "danger");
+          ui.showToast(`D1 save failed: ${res.error}`, "danger");
         }
       });
     },
@@ -834,13 +1287,154 @@ async function bootstrap(): Promise<void> {
           }
           save = migrated;
           persistSave(save, storage);
-          ui.showToast("Cloud save loaded!", "success");
+          input.setBindings(save.settings.keyBindings);
+          applyAllSettings();
+          schedulePuterAutosave();
+          ui.showToast("D1 save loaded!", "success");
           syncUi(true);
         } catch (err) {
           const msg = err instanceof Error ? err.message : "Failed to migrate cloud save";
           ui.showToast(msg, "danger");
         }
       });
+    },
+    onPuterSignIn: () => {
+      audio.unlock();
+      audio.playUiClick();
+      void (async () => {
+        cloudStatus = { ...cloudStatus, state: "loading", message: null };
+        syncUi(true);
+        const res = await signInWithPuter();
+        if (!res.ok) {
+          cloudStatus = {
+            state: "error",
+            username: null,
+            lastSyncedAt: syncMeta.lastSyncedAt,
+            revision: syncMeta.baseRevision,
+            message: res.error,
+          };
+          ui.showToast(res.error, "danger");
+          syncUi(true);
+          return;
+        }
+        syncMeta = {
+          ...syncMeta,
+          provider: "puter",
+          username: res.username,
+          autoSyncOptIn: true,
+        };
+        persistSyncMeta(syncMeta, storage);
+        cloudStatus = {
+          ...cloudStatus,
+          username: res.username,
+          state: "syncing",
+          message: null,
+        };
+        await reconcilePuterCloudSave(true);
+      })();
+    },
+    onPuterSignOut: () => {
+      audio.unlock();
+      audio.playUiClick();
+      void (async () => {
+        if (autosaveTimer !== null) {
+          window.clearTimeout(autosaveTimer);
+          autosaveTimer = null;
+        }
+        await signOutFromPuter();
+        pendingConflict = null;
+        cloudConflictOpen = false;
+        syncMeta = createDefaultSyncMeta();
+        persistSyncMeta(syncMeta, storage);
+        cloudStatus = {
+          state: "guest",
+          username: null,
+          lastSyncedAt: null,
+          revision: 0,
+          message: null,
+        };
+        ui.showToast("Signed out of Puter. Playing with local save.", "amber");
+        syncUi(true);
+      })();
+    },
+    onPuterSyncNow: () => {
+      audio.unlock();
+      audio.playUiClick();
+      if (cloudStatus.username) {
+        void reconcilePuterCloudSave(true);
+      }
+    },
+    onOpenConflict: () => {
+      if (!pendingConflict) return;
+      audio.unlock();
+      audio.playUiClick();
+      cloudConflictOpen = true;
+      syncUi(true);
+    },
+    onResolveConflict: (choice) => {
+      audio.unlock();
+      audio.playUiClick();
+      if (!pendingConflict) {
+        cloudConflictOpen = false;
+        syncUi(true);
+        return;
+      }
+      if (choice === "cancel") {
+        cloudConflictOpen = false;
+        syncUi(true);
+        return;
+      }
+      const conflict = pendingConflict;
+      void (async () => {
+        if (choice === "local") {
+          const remoteRev = conflict.decision.remote.revision;
+          pendingConflict = null;
+          cloudConflictOpen = false;
+          const upRes = await commitCloudUpload(save, Math.max(syncMeta.baseRevision, remoteRev));
+          if (upRes.ok) {
+            if (resumableRun) void writePuterActiveRun(resumableRun);
+            ui.showToast("Kept local save and updated Puter Cloud.", "success");
+          } else {
+            ui.showToast(`Cloud overwrite failed: ${upRes.error}`, "danger");
+          }
+          syncUi(true);
+          return;
+        }
+        if (choice === "cloud") {
+          const remote = conflict.decision.remote;
+          pendingConflict = null;
+          cloudConflictOpen = false;
+          applyDownloadedCloud(remote);
+          const remoteRun = await readPuterActiveRun();
+          if (remoteRun && persistActiveRun(remoteRun, storage)) {
+            resumableRun = remoteRun;
+          }
+          ui.showToast("Loaded Puter Cloud save onto this device.", "success");
+          syncUi(true);
+          return;
+        }
+        // merge
+        const remote = conflict.decision.remote;
+        const merged = mergeSavesSmart(save, remote.save);
+        ensureValidProfileId(merged);
+        save = merged;
+        persistSave(save, storage);
+        input.setBindings(save.settings.keyBindings);
+        applyAllSettings();
+        pendingConflict = null;
+        cloudConflictOpen = false;
+        const upRes = await commitCloudUpload(
+          save,
+          Math.max(syncMeta.baseRevision, remote.revision),
+        );
+        if (upRes.ok) {
+          if (resumableRun) void writePuterActiveRun(resumableRun);
+          ui.showToast("Merged best progress and synced to Puter Cloud!", "success");
+        } else {
+          ui.showToast(`Merged locally; cloud upload failed: ${upRes.error}`, "amber");
+        }
+        syncUi(true);
+      })();
     },
     onSubmitScore: (rawCallsign) => {
       if (!run?.summary) return;
@@ -855,6 +1449,7 @@ async function bootstrap(): Promise<void> {
       }
       save.callsign = cleaned;
       persistSave(save, storage);
+      schedulePuterAutosave();
       submitState = { status: "submitting", message: "" };
       syncUi(true);
 
@@ -959,6 +1554,27 @@ async function bootstrap(): Promise<void> {
     get deckOpen() {
       return deckView !== null;
     },
+    get conflictOpen() {
+      return cloudConflictOpen;
+    },
+    get hasResumableRun() {
+      return resumableRun !== null;
+    },
+    get cloudState() {
+      return cloudStatus.state;
+    },
+    get cloudUsername() {
+      return cloudStatus.username;
+    },
+    get inputDevice() {
+      return inputDevice;
+    },
+    get dashBinding() {
+      return resolveKeyBindings(save.settings.keyBindings).dash;
+    },
+    get showPerfHud() {
+      return Boolean(save.settings.showPerfHud);
+    },
     get playerPos() {
       return run?.arena ? { x: run.arena.player.x, y: run.arena.player.y } : null;
     },
@@ -1042,6 +1658,10 @@ async function bootstrap(): Promise<void> {
       codexOpen,
       settingsOpen,
       deckOpen: deckView !== null,
+      conflictOpen: cloudConflictOpen,
+      hasResumableRun: resumableRun !== null,
+      cloudState: cloudStatus.state,
+      dashBinding: resolveKeyBindings(save.settings.keyBindings).dash,
       paused,
       errorCount: runtimeErrors.length,
     });
@@ -1054,6 +1674,31 @@ async function bootstrap(): Promise<void> {
       syncUi(true);
     }
   });
+
+  // Silent opt-in Puter session check (never loads Puter SDK for guests!)
+  if (syncMeta.provider === "puter" && syncMeta.autoSyncOptIn) {
+    void (async () => {
+      const sess = await checkExistingPuterSession();
+      if (sess.signedIn) {
+        const username = sess.username ?? syncMeta.username ?? "Puter Pilot";
+        syncMeta = { ...syncMeta, username };
+        persistSyncMeta(syncMeta, storage);
+        cloudStatus = { ...cloudStatus, username, state: "syncing", message: null };
+        await reconcilePuterCloudSave(false);
+      } else {
+        syncMeta = { ...syncMeta, autoSyncOptIn: false };
+        persistSyncMeta(syncMeta, storage);
+        cloudStatus = {
+          state: "guest",
+          username: null,
+          lastSyncedAt: syncMeta.lastSyncedAt,
+          revision: syncMeta.baseRevision,
+          message: null,
+        };
+        syncUi(true);
+      }
+    })();
+  }
 
   // Main fixed-timestep simulation loop
   let lastFrameTime = performance.now();
@@ -1122,12 +1767,17 @@ async function bootstrap(): Promise<void> {
           audio.setTimeScale(1);
           if (screen === "summary") {
             handleSummaryArrival();
+          } else {
+            saveActiveRunBoundary(run);
           }
           break;
         }
       }
     } else {
       accumulator = 0;
+      if (paused) {
+        input.sample();
+      }
     }
 
     // Update adaptive music context
@@ -1156,6 +1806,17 @@ async function bootstrap(): Promise<void> {
       );
     }
 
+    // ~4Hz Performance HUD telemetry update when enabled in Settings
+    if (save.settings.showPerfHud && backend !== "error") {
+      if (now - lastPerfUpdateMs >= 250) {
+        lastPerfUpdateMs = now;
+        const snap = renderer.getPerfSnapshot(screen === "combat" && run?.arena ? run.arena : null);
+        perfText = `${snap.fps} FPS · p95 ${snap.p95Ms.toFixed(1)}ms · E:${snap.enemies} P:${snap.projectiles} V:${snap.particles} · ${snap.backend.toUpperCase()}`;
+      }
+    } else if (perfText !== "") {
+      perfText = "";
+    }
+
     syncUi(screenChanged);
     window.requestAnimationFrame(frame);
   };
@@ -1163,6 +1824,10 @@ async function bootstrap(): Promise<void> {
   window.requestAnimationFrame(frame);
 
   window.addEventListener("beforeunload", () => {
+    if (autosaveTimer !== null) {
+      window.clearTimeout(autosaveTimer);
+      autosaveTimer = null;
+    }
     input.detach();
     ui.destroy();
     audio.destroy();

@@ -715,6 +715,23 @@ export interface DailyModifier {
   modifierDesc: string;
 }
 
+export type ActionId =
+  | "moveUp"
+  | "moveDown"
+  | "moveLeft"
+  | "moveRight"
+  | "dash"
+  | "cast1"
+  | "cast2"
+  | "cast3"
+  | "cast4"
+  | "cycleHand"
+  | "codex"
+  | "deck"
+  | "mute";
+
+export type KeyBindingMap = Record<ActionId, string>;
+
 export interface GameSettings {
   masterVolume: number;
   musicVolume: number;
@@ -723,6 +740,8 @@ export interface GameSettings {
   reduceFlashes: boolean;
   highContrastTelegraphs: boolean;
   showInRunHints: boolean;
+  showPerfHud?: boolean;
+  keyBindings?: Partial<Record<ActionId, string>>;
 }
 
 export type TutorialStageId =

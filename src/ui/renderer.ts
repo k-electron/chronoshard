@@ -1,13 +1,17 @@
 import type { DailyChallengeInfo, LeaderboardEntry } from "../net/api.js";
 import {
+  ACTION_META,
   CYCLE_HAND_COST,
   evaluateDamageCascade,
+  formatKeyCodeLabel,
   getActiveAscensionMutators,
   getCardDef,
   getCardStats,
   getCycleHandCost,
+  resolveKeyBindings,
 } from "../sim/index.js";
 import type {
+  ActionId,
   AspectId,
   AspectLoadoutId,
   CardInstance,
@@ -24,9 +28,14 @@ import {
   type CodexTab,
   renderCodexModalHtml,
 } from "./codex.js";
+import type { InputDevice } from "./input.js";
 import {
+  type CloudConflictState,
+  type CloudUiStatus,
   type DeckViewKind,
   type ForgeTab,
+  type ResumableRunInfo,
+  renderCloudConflictModalHtml,
   renderDeckModalHtml,
   renderEventOverlayHtml,
   renderForgeOverlayHtml,
@@ -84,12 +93,20 @@ export interface UiSnapshot {
   settingsOpen: boolean;
   deckView: DeckViewKind | null;
   tutorialBonusGranted: boolean;
+  resumableRun: ResumableRunInfo | null;
+  cloudStatus: CloudUiStatus;
+  cloudConflict: CloudConflictState | null;
+  rebindingAction: ActionId | null;
+  rebindMessage: string | null;
+  inputDevice: InputDevice;
+  perfText: string;
 }
 
 export interface UiActions {
   onPlayStandard(): void;
   onPlayDaily(): void;
   onPlayTutorial(): void;
+  onContinueRun(): void;
   onSkipTutorialStage(): void;
   onOpenSanctum(): void;
   onBackToTitle(): void;
@@ -106,6 +123,8 @@ export interface UiActions {
   onOpenSettings(): void;
   onCloseSettings(): void;
   onUpdateSettings(patch: Partial<GameSettings>): void;
+  onStartRebind(action: ActionId): void;
+  onResetBindings(): void;
   onOpenDeck(kind: DeckViewKind): void;
   onCloseDeck(): void;
   onToggleMute(): void;
@@ -137,6 +156,11 @@ export interface UiActions {
   onImportSave(code: string): void;
   onCloudPush(): void;
   onCloudPull(): void;
+  onPuterSignIn(): void;
+  onPuterSignOut(): void;
+  onPuterSyncNow(): void;
+  onOpenConflict(): void;
+  onResolveConflict(choice: "local" | "cloud" | "merge" | "cancel"): void;
   onSubmitScore(callsign: string): void;
   onPlayAgain(): void;
 }
@@ -155,6 +179,7 @@ interface HudRefs {
   timeFlowEl: HTMLElement;
   timeFlowText: HTMLElement;
   muteBtn: HTMLButtonElement;
+  perfEl: HTMLElement;
   bossBarEl: HTMLElement;
   tutorialBarEl: HTMLElement;
   cascadeRibbonEl: HTMLElement;
@@ -165,8 +190,10 @@ interface HudRefs {
   discardCountEl: HTMLElement;
   exhaustCountEl: HTMLElement;
   dashPillEl: HTMLElement;
+  dashKeyEl: HTMLElement;
   dashTextEl: HTMLElement;
   cycleBtn: HTMLButtonElement;
+  cycleKeyEl: HTMLElement;
   cycleTextEl: HTMLElement;
   hintEl: HTMLElement;
   handDockEl: HTMLElement;
@@ -200,6 +227,8 @@ export class UiManager {
   private lastHandSignature = "";
   private lastBossSignature = "";
   private lastTutorialSignature = "";
+  private lastBindingsSig = "";
+  private rebindingActive = false;
   private lastHudPushTime = 0;
   private returnFocusEl: HTMLElement | null = null;
   private cascadeFadeTimer: number | null = null;
@@ -281,6 +310,7 @@ export class UiManager {
   }
 
   public sync(snapshot: UiSnapshot, forceHud = false): void {
+    this.rebindingActive = snapshot.rebindingAction !== null;
     const inCombat = snapshot.screen === "combat" && snapshot.run?.arena != null;
 
     if (inCombat && snapshot.run && snapshot.run.arena) {
@@ -308,6 +338,7 @@ export class UiManager {
         !snapshot.leaderboardOpen &&
         !snapshot.codexOpen &&
         !snapshot.settingsOpen &&
+        !snapshot.cloudConflict &&
         !snapshot.deckView
       ) {
         this.focusFirstInteractive(this.screenContainer);
@@ -329,7 +360,9 @@ export class UiManager {
       if (hasModal) {
         this.focusFirstInteractive(this.modalContainer);
       } else if (hadModal && this.returnFocusEl) {
-        this.returnFocusEl.focus();
+        if (this.returnFocusEl.isConnected) {
+          this.returnFocusEl.focus({ preventScroll: true });
+        }
         this.returnFocusEl = null;
       }
     }
@@ -345,8 +378,41 @@ export class UiManager {
     this.uiRoot.removeEventListener("change", this.onChangeBound);
     this.uiRoot.removeEventListener("pointerover", this.onPointerOverBound);
     this.uiRoot.removeEventListener("pointerout", this.onPointerOutBound);
+    document.removeEventListener("keydown", this.onModalKeyDownBound);
     this.uiRoot.replaceChildren();
   }
+
+  private readonly onModalKeyDownBound = (e: KeyboardEvent): void => {
+    if (e.key !== "Tab" || this.lastModalKey === "none" || this.rebindingActive) return;
+    if (!this.lastModalKey.startsWith("deck:")) {
+      e.stopPropagation();
+    }
+    const focusables = Array.from(
+      this.modalContainer.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => el.offsetParent !== null);
+    if (focusables.length === 0) return;
+
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (!first || !last) return;
+
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !this.modalContainer.contains(active)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus({ preventScroll: true });
+      return;
+    }
+
+    if (e.shiftKey && active === first) {
+      e.preventDefault();
+      last.focus({ preventScroll: true });
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      first.focus({ preventScroll: true });
+    }
+  };
 
   private readonly onPointerOverBound = (e: Event): void => {
     const target = e.target;
@@ -609,6 +675,41 @@ export class UiManager {
       case "cloud-pull":
         this.actions.onCloudPull();
         break;
+      case "continue-run":
+        this.actions.onContinueRun();
+        break;
+      case "puter-signin":
+        this.actions.onPuterSignIn();
+        break;
+      case "puter-signout":
+        this.actions.onPuterSignOut();
+        break;
+      case "puter-sync":
+        this.actions.onPuterSyncNow();
+        break;
+      case "open-conflict":
+        this.actions.onOpenConflict();
+        break;
+      case "conflict-keep-local":
+        this.actions.onResolveConflict("local");
+        break;
+      case "conflict-use-cloud":
+        this.actions.onResolveConflict("cloud");
+        break;
+      case "conflict-merge":
+        this.actions.onResolveConflict("merge");
+        break;
+      case "conflict-cancel":
+        this.actions.onResolveConflict("cancel");
+        break;
+      case "start-rebind": {
+        const rebindAction = actionEl.dataset.rebindAction as ActionId | undefined;
+        if (rebindAction) this.actions.onStartRebind(rebindAction);
+        break;
+      }
+      case "reset-bindings":
+        this.actions.onResetBindings();
+        break;
       case "submit-score": {
         const input = this.modalContainer.querySelector<HTMLInputElement>("#summary-callsign");
         this.actions.onSubmitScore(input?.value ?? "");
@@ -626,6 +727,7 @@ export class UiManager {
     this.uiRoot.addEventListener("change", this.onChangeBound);
     this.uiRoot.addEventListener("pointerover", this.onPointerOverBound);
     this.uiRoot.addEventListener("pointerout", this.onPointerOutBound);
+    document.addEventListener("keydown", this.onModalKeyDownBound);
   }
 
   private initHudDom(): void {
@@ -663,6 +765,7 @@ export class UiManager {
         </div>
       </div>
 
+      <div id="hud-perf" class="hud-perf-badge tabular hidden" aria-live="off"></div>
       <div id="hud-boss-bar" class="hud-boss-bar hidden" aria-live="off"></div>
       <div id="hud-tutorial-bar" class="hud-tutorial-bar hidden" aria-live="polite"></div>
 
@@ -701,11 +804,11 @@ export class UiManager {
 
           <div class="hud-side-cluster right glass-panel">
             <div id="hud-dash-pill" class="dash-pill" title="Phase Dash grants i-frames. Graze bullets for +Flux!">
-              <span class="kbd">SPACE</span>
+              <span id="hud-dash-key" class="kbd">SPACE</span>
               <span id="hud-dash-text" class="tabular">READY</span>
             </div>
             <button id="btn-cycle-hand" type="button" class="dash-pill cycle-btn" data-action="cycle-hand" title="Discard hand & draw 4 fresh cards (${CYCLE_HAND_COST} Flux, 4s CD)">
-              <span class="kbd">R</span>
+              <span id="hud-cycle-key" class="kbd">R</span>
               <span id="hud-cycle-text" class="tabular">CYCLE · ${CYCLE_HAND_COST}</span>
             </button>
           </div>
@@ -735,6 +838,7 @@ export class UiManager {
       timeFlowEl: q("#hud-time-flow"),
       timeFlowText: q("#hud-time-flow-text"),
       muteBtn: q<HTMLButtonElement>("#btn-mute"),
+      perfEl: q("#hud-perf"),
       bossBarEl: q("#hud-boss-bar"),
       tutorialBarEl: q("#hud-tutorial-bar"),
       cascadeRibbonEl: q("#hud-cascade-ribbon"),
@@ -745,8 +849,10 @@ export class UiManager {
       discardCountEl: q("#hud-discard"),
       exhaustCountEl: q("#hud-exhaust"),
       dashPillEl: q("#hud-dash-pill"),
+      dashKeyEl: q("#hud-dash-key"),
       dashTextEl: q("#hud-dash-text"),
       cycleBtn: q<HTMLButtonElement>("#btn-cycle-hand"),
+      cycleKeyEl: q("#hud-cycle-key"),
       cycleTextEl: q("#hud-cycle-text"),
       hintEl: q("#hud-onboarding"),
       handDockEl: q("#hud-hand"),
@@ -836,6 +942,65 @@ export class UiManager {
     refs.cycleTextEl.textContent =
       p.cycleCooldown > 0.05 ? `${p.cycleCooldown.toFixed(1)}s` : `CYCLE · ${cycleCost}`;
 
+    // Performance telemetry HUD pill (toggleable in Settings)
+    const showPerf = Boolean(snapshot.save.settings.showPerfHud && snapshot.perfText);
+    refs.perfEl.classList.toggle("hidden", !showPerf);
+    if (showPerf && refs.perfEl.textContent !== snapshot.perfText) {
+      refs.perfEl.textContent = snapshot.perfText;
+    }
+
+    // Dynamic rebound keyboard / gamepad glyphs
+    const bindings = resolveKeyBindings(snapshot.save.settings.keyBindings);
+    const bindingsSig = `${snapshot.inputDevice}:${JSON.stringify(bindings)}`;
+    const slotLabels: readonly string[] =
+      snapshot.inputDevice === "gamepad"
+        ? [
+            ACTION_META.cast1.gamepadGlyph,
+            ACTION_META.cast2.gamepadGlyph,
+            ACTION_META.cast3.gamepadGlyph,
+            ACTION_META.cast4.gamepadGlyph,
+          ]
+        : [
+            formatKeyCodeLabel(bindings.cast1),
+            formatKeyCodeLabel(bindings.cast2),
+            formatKeyCodeLabel(bindings.cast3),
+            formatKeyCodeLabel(bindings.cast4),
+          ];
+    if (bindingsSig !== this.lastBindingsSig) {
+      this.lastBindingsSig = bindingsSig;
+      const dashGlyph =
+        snapshot.inputDevice === "gamepad"
+          ? ACTION_META.dash.gamepadGlyph
+          : formatKeyCodeLabel(bindings.dash);
+      const cycleGlyph =
+        snapshot.inputDevice === "gamepad"
+          ? ACTION_META.cycleHand.gamepadGlyph
+          : formatKeyCodeLabel(bindings.cycleHand);
+      const moveGlyph =
+        snapshot.inputDevice === "gamepad"
+          ? "LS"
+          : `${formatKeyCodeLabel(bindings.moveUp)}${formatKeyCodeLabel(bindings.moveLeft)}${formatKeyCodeLabel(bindings.moveDown)}${formatKeyCodeLabel(bindings.moveRight)}`;
+      const codexGlyph =
+        snapshot.inputDevice === "gamepad"
+          ? ACTION_META.codex.gamepadGlyph
+          : formatKeyCodeLabel(bindings.codex);
+      const castGlyph =
+        snapshot.inputDevice === "gamepad"
+          ? "X/Y/B/LB"
+          : slotLabels.join("") === "1234"
+            ? "1–4"
+            : slotLabels.join("/");
+      refs.dashKeyEl.textContent = dashGlyph;
+      refs.cycleKeyEl.textContent = cycleGlyph;
+      refs.hintEl.innerHTML = `
+        <span><span class="kbd">${escapeHtml(moveGlyph)}</span> move</span>
+        <span><span class="kbd">${escapeHtml(dashGlyph)}</span> dash</span>
+        <span><span class="kbd">${escapeHtml(castGlyph)}</span> cast</span>
+        <span><span class="kbd">${escapeHtml(cycleGlyph)}</span> cycle</span>
+        <span><span class="kbd">${escapeHtml(codexGlyph)}</span> codex</span>
+      `;
+    }
+
     // Onboarding hint hidden in tutorial (Tutorial Briefing Bar takes its place)
     const showHint =
       run.mode !== "tutorial" &&
@@ -919,8 +1084,8 @@ export class UiManager {
       refs.relicRackEl.innerHTML = renderRelicRackHtml(run.relics);
     }
 
-    // Hand cards (include combo/aegis/relicSig so live damage numbers stay accurate!)
-    const handSig = `${snapshot.selectedSlot ?? -1}|${p.comboCount}|${p.aegis > 0 ? 1 : 0}|${relicSig}|${[
+    // Hand cards (include combo/aegis/relicSig/bindingsSig so live damage & key badges stay accurate!)
+    const handSig = `${bindingsSig}|${snapshot.selectedSlot ?? -1}|${p.comboCount}|${p.aegis > 0 ? 1 : 0}|${relicSig}|${[
       0, 1, 2, 3,
     ]
       .map((i) => {
@@ -934,7 +1099,7 @@ export class UiManager {
 
     if (handSig !== this.lastHandSignature) {
       this.lastHandSignature = handSig;
-      this.renderHandCards(run, arena.hand, p.flux, snapshot.selectedSlot);
+      this.renderHandCards(run, arena.hand, p.flux, snapshot.selectedSlot, slotLabels);
     }
   }
 
@@ -943,6 +1108,7 @@ export class UiManager {
     hand: readonly CardInstance[],
     flux: number,
     selectedSlot: number | null,
+    slotLabels: readonly string[],
   ): void {
     if (!this.hudRefs || !run.arena) return;
     const p = run.arena.player;
@@ -957,6 +1123,7 @@ export class UiManager {
         const affordable = flux >= stats.cost;
         const elem = ELEMENT_META[def.element];
         const desc = getCardDescription(def, card.upgraded);
+        const hotkeyLabel = slotLabels[slot] ?? String(slot + 1);
 
         let statLabel = getCardSummaryStat(stats);
         let boosted = false;
@@ -998,14 +1165,14 @@ export class UiManager {
             data-action="cast-slot"
             data-slot="${slot}"
             style="--card-accent:${escapeHtml(def.color)}"
-            aria-label="Slot ${slot + 1}: ${escapeHtml(def.name)}${card.upgraded ? "+" : ""}, Cost ${stats.cost} Flux, ${escapeHtml(desc)}"
+            aria-label="Slot ${slot + 1} (${escapeHtml(hotkeyLabel)}): ${escapeHtml(def.name)}${card.upgraded ? "+" : ""}, Cost ${stats.cost} Flux, ${escapeHtml(desc)}"
           >
             <div class="card-hover-tip" role="tooltip">
               ${cascadeTip ? `<div class="cht-cascade">${escapeHtml(cascadeTip)}</div>` : ""}
               ${reactionHint ? `<div class="cht-hint">${escapeHtml(reactionHint)}</div>` : ""}
             </div>
             <div class="card-head">
-              <span class="card-hotkey">${slot + 1}</span>
+              <span class="card-hotkey">${escapeHtml(hotkeyLabel)}</span>
               <span class="card-name">${escapeHtml(def.name)}${card.upgraded ? "+" : ""}</span>
               <span class="card-cost tabular">${stats.cost}</span>
             </div>
@@ -1024,11 +1191,16 @@ export class UiManager {
 
   private computeScreenKey(snapshot: UiSnapshot): string {
     const r = snapshot.run;
+    const cloudKey = `${snapshot.cloudStatus.state}:${snapshot.cloudStatus.username ?? ""}:${snapshot.cloudStatus.revision}:${snapshot.cloudStatus.lastSyncedAt ?? ""}:${snapshot.cloudStatus.message ?? ""}`;
     switch (snapshot.screen) {
-      case "title":
-        return `title:${snapshot.save.selectedAspect}:${snapshot.save.selectedAscension}:${snapshot.save.chronodust}:${snapshot.save.tutorialCompleted}:${snapshot.save.totalRuns}:${snapshot.controlsOpen}:${snapshot.daily?.date ?? ""}:${snapshot.daily?.modifierName ?? ""}:${snapshot.backend}`;
+      case "title": {
+        const resKey = snapshot.resumableRun
+          ? `${snapshot.resumableRun.act}-${snapshot.resumableRun.floor}:${Math.ceil(snapshot.resumableRun.hp)}`
+          : "none";
+        return `title:${snapshot.save.selectedAspect}:${snapshot.save.selectedAscension}:${snapshot.save.chronodust}:${snapshot.save.tutorialCompleted}:${snapshot.save.totalRuns}:${snapshot.controlsOpen}:${snapshot.daily?.date ?? ""}:${snapshot.daily?.modifierName ?? ""}:${snapshot.backend}:${resKey}:${cloudKey}:${JSON.stringify(snapshot.save.settings.keyBindings ?? {})}`;
+      }
       case "sanctum":
-        return `sanctum:${snapshot.save.chronodust}:${snapshot.save.selectedAspect}:${snapshot.save.selectedAscension}:${snapshot.save.unlockedAspects.join(",")}:${snapshot.save.unlockedLoadouts.join(",")}:${JSON.stringify(snapshot.save.selectedLoadouts)}:${JSON.stringify(snapshot.save.upgrades)}:${snapshot.save.callsign}:${snapshot.exportedSaveCode.length}`;
+        return `sanctum:${snapshot.save.chronodust}:${snapshot.save.selectedAspect}:${snapshot.save.selectedAscension}:${snapshot.save.unlockedAspects.join(",")}:${snapshot.save.unlockedLoadouts.join(",")}:${JSON.stringify(snapshot.save.selectedLoadouts)}:${JSON.stringify(snapshot.save.upgrades)}:${snapshot.save.callsign}:${snapshot.exportedSaveCode.length}:${cloudKey}`;
       case "map":
         return r
           ? `map:${r.act}:${r.currentNodeId ?? ""}:${r.visitedNodeIds.join(",")}:${r.hp}:${r.gold}:${r.relics.map((x) => x.uid).join(",")}:${r.lastEventResult ?? ""}`
@@ -1055,11 +1227,15 @@ export class UiManager {
   }
 
   private computeModalKey(snapshot: UiSnapshot): string {
+    if (snapshot.cloudConflict) {
+      return `conflict:${snapshot.cloudConflict.localSummary.revision}:${snapshot.cloudConflict.remoteSummary.revision}:${snapshot.cloudConflict.localSummary.chronodust}:${snapshot.cloudConflict.remoteSummary.chronodust}:${snapshot.cloudConflict.reason}`;
+    }
     if (snapshot.codexOpen) {
       return `codex:${snapshot.codexTab}:${snapshot.codexElementFilter}:${snapshot.codexRelicFilter}:${snapshot.codexShowUpgraded}`;
     }
     if (snapshot.settingsOpen) {
-      return `settings:${JSON.stringify(snapshot.save.settings)}`;
+      const s = snapshot.save.settings;
+      return `settings:${s.reduceFlashes}:${s.highContrastTelegraphs}:${s.showInRunHints}:${Boolean(s.showPerfHud)}:${JSON.stringify(s.keyBindings ?? {})}:${snapshot.rebindingAction ?? ""}:${snapshot.rebindMessage ?? ""}`;
     }
     if (snapshot.deckView) {
       const r = snapshot.run;
@@ -1082,7 +1258,7 @@ export class UiManager {
     }
     if (snapshot.paused) {
       const cycleCost = snapshot.run ? getCycleHandCost(snapshot.run.ascension) : CYCLE_HAND_COST;
-      return `pause:${snapshot.muted}:${cycleCost}`;
+      return `pause:${snapshot.muted}:${cycleCost}:${JSON.stringify(snapshot.save.settings.keyBindings ?? {})}`;
     }
     if (snapshot.screen === "summary" && snapshot.run?.summary) {
       return `summary:${snapshot.run.summary.score}:${snapshot.submitState.status}:${snapshot.submitState.rank ?? ""}:${snapshot.submitState.message}`;
@@ -1099,12 +1275,15 @@ export class UiManager {
           snapshot.daily,
           snapshot.controlsOpen,
           snapshot.backend,
+          snapshot.resumableRun,
+          snapshot.cloudStatus,
         );
         break;
       case "sanctum":
         this.screenContainer.innerHTML = renderSanctumOverlayHtml(
           snapshot.save,
           snapshot.exportedSaveCode,
+          snapshot.cloudStatus,
         );
         break;
       case "map":
@@ -1130,6 +1309,10 @@ export class UiManager {
   }
 
   private renderModal(snapshot: UiSnapshot): void {
+    if (snapshot.cloudConflict) {
+      this.modalContainer.innerHTML = renderCloudConflictModalHtml(snapshot.cloudConflict);
+      return;
+    }
     if (snapshot.codexOpen) {
       this.modalContainer.innerHTML = renderCodexModalHtml(
         snapshot.codexTab,
@@ -1140,7 +1323,11 @@ export class UiManager {
       return;
     }
     if (snapshot.settingsOpen) {
-      this.modalContainer.innerHTML = renderSettingsModalHtml(snapshot.save.settings);
+      this.modalContainer.innerHTML = renderSettingsModalHtml(
+        snapshot.save.settings,
+        snapshot.rebindingAction,
+        snapshot.rebindMessage,
+      );
       return;
     }
     if (snapshot.deckView && snapshot.run) {
@@ -1176,7 +1363,11 @@ export class UiManager {
     }
     if (snapshot.paused) {
       const cycleCost = snapshot.run ? getCycleHandCost(snapshot.run.ascension) : CYCLE_HAND_COST;
-      this.modalContainer.innerHTML = renderPauseModalHtml(snapshot.muted, cycleCost);
+      this.modalContainer.innerHTML = renderPauseModalHtml(
+        snapshot.muted,
+        cycleCost,
+        snapshot.save.settings,
+      );
       return;
     }
     if (snapshot.screen === "summary" && snapshot.run?.summary) {

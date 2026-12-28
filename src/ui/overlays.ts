@@ -1,8 +1,12 @@
 import type { DailyChallengeInfo, LeaderboardEntry } from "../net/api.js";
 import {
+  ACTION_META,
+  ACTION_ORDER,
   ASPECT_ORDER,
   CYCLE_HAND_COST,
   SANCTUM_UPGRADE_ORDER,
+  type SaveDiffSummary,
+  formatKeyCodeLabel,
   getActiveAscensionMutators,
   getAscensionMutator,
   getAspectDef,
@@ -13,8 +17,17 @@ import {
   getUpgradeDef,
   getUpgradeLevel,
   isLoadoutUnlocked,
+  resolveKeyBindings,
 } from "../sim/index.js";
-import type { CardInstance, GameSettings, MapNode, RunState, SanctumSave } from "../sim/types.js";
+import type {
+  ActionId,
+  AspectId,
+  CardInstance,
+  GameSettings,
+  MapNode,
+  RunState,
+  SanctumSave,
+} from "../sim/types.js";
 import {
   NODE_META,
   RARITY_COLOR,
@@ -27,13 +40,77 @@ import {
 export type ForgeTab = "upgrade" | "purge" | "reroll";
 export type DeckViewKind = "deck" | "draw" | "discard" | "exhaust";
 
+export interface ResumableRunInfo {
+  readonly act: number;
+  readonly floor: number;
+  readonly aspect: AspectId;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly mode: "standard" | "daily";
+}
+
+export type CloudSyncUiState = "guest" | "loading" | "synced" | "syncing" | "conflict" | "error";
+
+export interface CloudUiStatus {
+  readonly state: CloudSyncUiState;
+  readonly username: string | null;
+  readonly lastSyncedAt: string | null;
+  readonly revision: number;
+  readonly message: string | null;
+}
+
+export interface CloudConflictState {
+  readonly localSummary: SaveDiffSummary;
+  readonly remoteSummary: SaveDiffSummary;
+  readonly reason: string;
+  readonly deviceLabel: string;
+}
+
+function formatSyncTimestamp(iso: string | null): string {
+  if (!iso) return "Never";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime()) || d.getTime() === 0) return "Unknown";
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function formatCloudBadgeLabel(status: CloudUiStatus): string {
+  switch (status.state) {
+    case "loading":
+      return "Checking…";
+    case "syncing":
+      return "Syncing…";
+    case "synced":
+      return status.revision > 0 ? `Synced · rev ${status.revision}` : "Synced";
+    case "conflict":
+      return "Conflict";
+    case "error":
+      return "Sync Error";
+    default:
+      return "Local Save";
+  }
+}
+
 export function renderTitleScreenHtml(
   save: SanctumSave,
   daily: DailyChallengeInfo | null,
   controlsOpen: boolean,
   backend: string,
+  resumableRun: ResumableRunInfo | null = null,
+  cloudStatus: CloudUiStatus = {
+    state: "guest",
+    username: null,
+    lastSyncedAt: null,
+    revision: 0,
+    message: null,
+  },
 ): string {
   const aspect = getAspectDef(save.selectedAspect);
+  const bindings = resolveKeyBindings(save.settings.keyBindings);
   const dailyBadge = daily
     ? `<div class="title-badge daily-badge" title="${escapeHtml(daily.modifierDesc)}">
          <span class="dot"></span>
@@ -44,16 +121,53 @@ export function renderTitleScreenHtml(
          <span>DAILY <strong>Loading…</strong></span>
        </div>`;
 
+  const moveLabel = `${formatKeyCodeLabel(bindings.moveUp)}${formatKeyCodeLabel(bindings.moveLeft)}${formatKeyCodeLabel(bindings.moveDown)}${formatKeyCodeLabel(bindings.moveRight)}`;
+  const castLabel = `${formatKeyCodeLabel(bindings.cast1)}–${formatKeyCodeLabel(bindings.cast4)}`;
+
   const controlsDrawer = controlsOpen
     ? `<div class="controls-drawer" role="region" aria-label="Controls reference">
-         <div class="ctrl-row"><span class="kbd">WASD</span><span>Move (Time flows)</span></div>
+         <div class="ctrl-row"><span class="kbd">${escapeHtml(moveLabel)}</span><span>Move (Time flows)</span></div>
          <div class="ctrl-row"><span class="kbd">MOUSE</span><span>Aim shard arc</span></div>
-         <div class="ctrl-row"><span class="kbd">SPACE</span><span>Phase Dash / i-frames</span></div>
-         <div class="ctrl-row"><span class="kbd">1–4</span><span>Cast card slot</span></div>
-         <div class="ctrl-row"><span class="kbd">CLICK</span><span>Quick-cast affordable</span></div>
-         <div class="ctrl-row"><span class="kbd">P / ESC</span><span>Pause · <span class="kbd">M</span> Mute</span></div>
+         <div class="ctrl-row"><span class="kbd">${escapeHtml(formatKeyCodeLabel(bindings.dash))}</span><span>Phase Dash / i-frames</span></div>
+         <div class="ctrl-row"><span class="kbd">${escapeHtml(castLabel)}</span><span>Cast card slot</span></div>
+         <div class="ctrl-row"><span class="kbd">${escapeHtml(formatKeyCodeLabel(bindings.cycleHand))}</span><span>Cycle hand</span></div>
+         <div class="ctrl-row"><span class="kbd">ESC</span><span>Pause · <span class="kbd">${escapeHtml(formatKeyCodeLabel(bindings.mute))}</span> Mute</span></div>
        </div>`
     : "";
+
+  const continueRow = resumableRun
+    ? `<div class="title-continue-row">
+         <button id="btn-continue-run" type="button" class="btn btn-amber btn-continue" data-action="continue-run">
+           <span>Continue Run</span>
+           <span class="continue-meta tabular">Act ${resumableRun.act}${resumableRun.floor > 0 ? `-${resumableRun.floor}` : " · Start"} · ${Math.ceil(resumableRun.hp)}/${resumableRun.maxHp} HP</span>
+         </button>
+       </div>`
+    : "";
+
+  const cloudBar = cloudStatus.username
+    ? `<div class="cloud-bar signed-in ${cloudStatus.state === "conflict" ? "conflict" : cloudStatus.state === "error" ? "error" : ""}">
+         <div class="cloud-bar-info">
+           <span class="cloud-dot ${escapeHtml(cloudStatus.state)}" aria-hidden="true"></span>
+           <span>Puter · <strong>@${escapeHtml(cloudStatus.username)}</strong> · <span class="cloud-status-label">${escapeHtml(formatCloudBadgeLabel(cloudStatus))}</span></span>
+         </div>
+         <div class="cloud-bar-actions">
+           ${
+             cloudStatus.state === "conflict"
+               ? `<button type="button" class="btn btn-amber btn-sm" data-action="open-conflict">Resolve</button>`
+               : `<button type="button" class="btn btn-ghost btn-sm" data-action="puter-sync" ${cloudStatus.state === "syncing" ? "disabled" : ""}>Sync</button>`
+           }
+           <button type="button" class="btn btn-ghost btn-sm" data-action="puter-signout">Sign Out</button>
+         </div>
+       </div>`
+    : `<div class="cloud-bar">
+         <div class="cloud-bar-info">
+           <span class="cloud-dot ${escapeHtml(cloudStatus.state)}" aria-hidden="true"></span>
+           <span>Guest · <strong>Local Save</strong>${cloudStatus.state === "error" && cloudStatus.message ? ` · <span class="cloud-err-inline">${escapeHtml(cloudStatus.message)}</span>` : ""}</span>
+         </div>
+         <button id="btn-puter-signin" type="button" class="btn btn-ghost btn-sm" data-action="puter-signin" ${cloudStatus.state === "loading" ? "disabled" : ""}>
+           ${cloudStatus.state === "loading" ? "Connecting…" : "Sign in with Puter"}
+         </button>
+       </div>`;
 
   return `
     <div id="overlay-title" class="overlay-screen overlay-title">
@@ -87,6 +201,8 @@ export function renderTitleScreenHtml(
           </div>
         </div>
 
+        ${continueRow}
+
         <div class="title-actions-primary">
           <button id="btn-play-standard" type="button" class="btn btn-primary" data-action="play-standard">
             Play Standard
@@ -106,7 +222,7 @@ export function renderTitleScreenHtml(
         </div>
 
         ${
-          !save.tutorialCompleted && save.totalRuns === 0
+          !save.tutorialCompleted && save.totalRuns === 0 && !resumableRun
             ? `<div class="title-first-visit">
                  New to CHRONOSHARD? Play the 7-stage <strong>Chrono Crucible</strong> to master Time Dilation, Reactions &amp; Relic Cascades!
                </div>`
@@ -138,6 +254,7 @@ export function renderTitleScreenHtml(
         </div>
 
         ${controlsDrawer}
+        ${cloudBar}
 
         <div class="title-meta tabular">
           <span>Best ${save.bestScore.toLocaleString()}</span>
@@ -523,7 +640,17 @@ export function renderEventOverlayHtml(run: RunState): string {
   `;
 }
 
-export function renderSanctumOverlayHtml(save: SanctumSave, exportedCode: string): string {
+export function renderSanctumOverlayHtml(
+  save: SanctumSave,
+  exportedCode: string,
+  cloudStatus: CloudUiStatus = {
+    state: "guest",
+    username: null,
+    lastSyncedAt: null,
+    revision: 0,
+    message: null,
+  },
+): string {
   const maxAsc = save.victories > 0 ? Math.min(10, save.bestAscension + 1) : 0;
 
   const aspectsHtml = ASPECT_ORDER.map((id) => {
@@ -628,6 +755,45 @@ export function renderSanctumOverlayHtml(save: SanctumSave, exportedCode: string
     `;
   }).join("");
 
+  const puterBlock = cloudStatus.username
+    ? `<div class="sanctum-cloud-box signed-in ${escapeHtml(cloudStatus.state)}">
+         <div class="sanctum-cloud-head">
+           <span class="sanctum-cloud-title">
+             <span class="cloud-dot ${escapeHtml(cloudStatus.state)}" aria-hidden="true"></span>
+             Puter Cloud · @${escapeHtml(cloudStatus.username)}
+           </span>
+           <span class="sanctum-cloud-pill tabular">${escapeHtml(formatCloudBadgeLabel(cloudStatus))}</span>
+         </div>
+         <div class="sanctum-cloud-sub">
+           Last synced: ${escapeHtml(formatSyncTimestamp(cloudStatus.lastSyncedAt))}${cloudStatus.message ? ` · ${escapeHtml(cloudStatus.message)}` : ""}
+         </div>
+         <div class="sanctum-cloud-actions">
+           ${
+             cloudStatus.state === "conflict"
+               ? `<button type="button" class="btn btn-amber btn-sm" data-action="open-conflict">Resolve Conflict</button>`
+               : `<button type="button" class="btn btn-primary btn-sm" data-action="puter-sync" ${cloudStatus.state === "syncing" ? "disabled" : ""}>Sync Now</button>`
+           }
+           <button type="button" class="btn btn-ghost btn-sm" data-action="puter-signout">Sign Out</button>
+         </div>
+       </div>`
+    : `<div class="sanctum-cloud-box">
+         <div class="sanctum-cloud-head">
+           <span class="sanctum-cloud-title">
+             <span class="cloud-dot ${escapeHtml(cloudStatus.state)}" aria-hidden="true"></span>
+             Puter Cloud Save (Optional)
+           </span>
+           <span class="sanctum-cloud-pill">Guest</span>
+         </div>
+         <div class="sanctum-cloud-sub">
+           ${cloudStatus.message ? escapeHtml(cloudStatus.message) : "Play locally as guest with automatic backup, or sign in with Puter to sync across devices."}
+         </div>
+         <div class="sanctum-cloud-actions">
+           <button type="button" class="btn btn-primary btn-sm" data-action="puter-signin" ${cloudStatus.state === "loading" ? "disabled" : ""}>
+             ${cloudStatus.state === "loading" ? "Connecting…" : "Sign in with Puter"}
+           </button>
+         </div>
+       </div>`;
+
   return `
     <div id="overlay-sanctum" class="overlay-screen">
       <div class="screen-shell">
@@ -666,16 +832,18 @@ export function renderSanctumOverlayHtml(save: SanctumSave, exportedCode: string
               </div>
               <div class="save-panel">
                 <p class="section-label">Profile &amp; Save Sync</p>
+                ${puterBlock}
                 <div class="input-row">
                   <label class="sr-only" for="sanctum-callsign">Callsign</label>
                   <input id="sanctum-callsign" class="text-input" type="text" maxlength="18" value="${escapeHtml(save.callsign)}" placeholder="Callsign" />
                   <button type="button" class="btn btn-ghost btn-sm" data-action="save-callsign">Set</button>
                 </div>
+                <span class="save-manual-label">Manual Backups &amp; Legacy D1 Sync</span>
                 <div class="save-actions-grid">
                   <button type="button" class="btn btn-ghost btn-sm" data-action="export-save">Export Code</button>
                   <button type="button" class="btn btn-ghost btn-sm" data-action="import-save">Import Code</button>
-                  <button type="button" class="btn btn-primary btn-sm" data-action="cloud-push">Cloud Save</button>
-                  <button type="button" class="btn btn-amber btn-sm" data-action="cloud-pull">Cloud Load</button>
+                  <button type="button" class="btn btn-ghost btn-sm" data-action="cloud-push">D1 Push</button>
+                  <button type="button" class="btn btn-ghost btn-sm" data-action="cloud-pull">D1 Pull</button>
                 </div>
                 <textarea id="sanctum-save-code" class="save-code-box" placeholder="Paste CS1:... save code here to import, or click Export Code.">${escapeHtml(exportedCode)}</textarea>
               </div>
@@ -697,7 +865,15 @@ export function renderSanctumOverlayHtml(save: SanctumSave, exportedCode: string
   `;
 }
 
-export function renderPauseModalHtml(muted: boolean, cycleCost = CYCLE_HAND_COST): string {
+export function renderPauseModalHtml(
+  muted: boolean,
+  cycleCost = CYCLE_HAND_COST,
+  settings?: GameSettings,
+): string {
+  const bindings = resolveKeyBindings(settings?.keyBindings);
+  const moveLabel = `${formatKeyCodeLabel(bindings.moveUp)}${formatKeyCodeLabel(bindings.moveLeft)}${formatKeyCodeLabel(bindings.moveDown)}${formatKeyCodeLabel(bindings.moveRight)}`;
+  const castLabel = `${formatKeyCodeLabel(bindings.cast1)}–${formatKeyCodeLabel(bindings.cast4)}`;
+
   return `
     <div id="overlay-pause" class="overlay-screen overlay-modal" role="dialog" aria-modal="true" aria-labelledby="pause-title">
       <div class="screen-shell narrow">
@@ -709,13 +885,13 @@ export function renderPauseModalHtml(muted: boolean, cycleCost = CYCLE_HAND_COST
         </div>
         <div class="screen-body">
           <div class="controls-drawer" style="grid-template-columns:repeat(2,minmax(0,1fr))">
-            <div class="ctrl-row"><span class="kbd">WASD</span><span>Move / Flow Time</span></div>
-            <div class="ctrl-row"><span class="kbd">SPACE</span><span>Phase Dash</span></div>
-            <div class="ctrl-row"><span class="kbd">1–4</span><span>Cast Card Slot</span></div>
-            <div class="ctrl-row"><span class="kbd">R</span><span>Cycle Hand (${cycleCost} FLX)</span></div>
-            <div class="ctrl-row"><span class="kbd">C</span><span>Prism Codex</span></div>
-            <div class="ctrl-row"><span class="kbd">TAB</span><span>Inspect Deck</span></div>
-            <div class="ctrl-row"><span class="kbd">M</span><span>Mute Toggle</span></div>
+            <div class="ctrl-row"><span class="kbd">${escapeHtml(moveLabel)}</span><span>Move / Flow Time</span></div>
+            <div class="ctrl-row"><span class="kbd">${escapeHtml(formatKeyCodeLabel(bindings.dash))}</span><span>Phase Dash</span></div>
+            <div class="ctrl-row"><span class="kbd">${escapeHtml(castLabel)}</span><span>Cast Card Slot</span></div>
+            <div class="ctrl-row"><span class="kbd">${escapeHtml(formatKeyCodeLabel(bindings.cycleHand))}</span><span>Cycle Hand (${cycleCost} FLX)</span></div>
+            <div class="ctrl-row"><span class="kbd">${escapeHtml(formatKeyCodeLabel(bindings.codex))}</span><span>Prism Codex</span></div>
+            <div class="ctrl-row"><span class="kbd">${escapeHtml(formatKeyCodeLabel(bindings.deck))}</span><span>Inspect Deck</span></div>
+            <div class="ctrl-row"><span class="kbd">${escapeHtml(formatKeyCodeLabel(bindings.mute))}</span><span>Mute Toggle</span></div>
             <div class="ctrl-row"><span class="kbd">ESC/P</span><span>Resume</span></div>
           </div>
           <div class="pause-actions">
@@ -883,54 +1059,179 @@ export function renderLeaderboardModalHtml(
   `;
 }
 
-export function renderSettingsModalHtml(settings: GameSettings): string {
+export function renderSettingsModalHtml(
+  settings: GameSettings,
+  rebindingAction: ActionId | null = null,
+  rebindMessage: string | null = null,
+): string {
   const pct = (v: number) => `${Math.round(v * 100)}%`;
+  const bindings = resolveKeyBindings(settings.keyBindings);
+  const rebindRows = ACTION_ORDER.map((action) => {
+    const meta = ACTION_META[action];
+    const isListening = rebindingAction === action;
+    const keyLabel = isListening ? "Press key…" : formatKeyCodeLabel(bindings[action]);
+    return `
+      <div class="rebind-row">
+        <div class="rebind-meta">
+          <span class="rebind-label">${escapeHtml(meta.label)}</span>
+          <span class="rebind-pad" title="Gamepad button">${escapeHtml(meta.gamepadGlyph)}</span>
+        </div>
+        <button
+          type="button"
+          class="rebind-btn${isListening ? " listening" : ""}"
+          data-action="start-rebind"
+          data-rebind-action="${action}"
+          aria-pressed="${isListening ? "true" : "false"}"
+        >
+          ${escapeHtml(keyLabel)}
+        </button>
+      </div>
+    `;
+  }).join("");
+
   return `
     <div id="overlay-settings" class="overlay-screen overlay-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-      <div class="screen-shell narrow">
+      <div class="screen-shell compact settings-shell">
         <div class="screen-header">
           <div class="screen-title-group">
-            <span class="screen-eyebrow">Audio &amp; Accessibility</span>
+            <span class="screen-eyebrow">Audio, Accessibility &amp; Controls</span>
             <h2 id="settings-title" class="screen-title">Settings</h2>
           </div>
         </div>
 
-        <div class="screen-body">
+        <div class="screen-body settings-body">
           <div class="settings-list">
-            <label class="setting-row">
-              <div class="setting-label-line"><span>Master Volume</span><strong class="tabular">${pct(settings.masterVolume)}</strong></div>
-              <input type="range" min="0" max="100" value="${Math.round(settings.masterVolume * 100)}" data-setting="masterVolume" />
-            </label>
-            <label class="setting-row">
-              <div class="setting-label-line"><span>Music Volume</span><strong class="tabular">${pct(settings.musicVolume)}</strong></div>
-              <input type="range" min="0" max="100" value="${Math.round(settings.musicVolume * 100)}" data-setting="musicVolume" />
-            </label>
-            <label class="setting-row">
-              <div class="setting-label-line"><span>SFX Volume</span><strong class="tabular">${pct(settings.sfxVolume)}</strong></div>
-              <input type="range" min="0" max="100" value="${Math.round(settings.sfxVolume * 100)}" data-setting="sfxVolume" />
-            </label>
-            <label class="setting-row">
-              <div class="setting-label-line"><span>Screen Shake</span><strong class="tabular">${pct(settings.screenShake)}</strong></div>
-              <input type="range" min="0" max="100" value="${Math.round(settings.screenShake * 100)}" data-setting="screenShake" />
-            </label>
-            <label class="setting-toggle">
-              <input type="checkbox" data-setting="reduceFlashes" ${settings.reduceFlashes ? "checked" : ""} />
-              <span>Reduce Flashing Effects (photosensitivity safe)</span>
-            </label>
-            <label class="setting-toggle">
-              <input type="checkbox" data-setting="highContrastTelegraphs" ${settings.highContrastTelegraphs ? "checked" : ""} />
-              <span>High-Contrast Enemy Telegraphs</span>
-            </label>
-            <label class="setting-toggle">
-              <input type="checkbox" data-setting="showInRunHints" ${settings.showInRunHints ? "checked" : ""} />
-              <span>Show In-Run Mechanic Hints &amp; Tips</span>
-            </label>
+            <div class="settings-sliders-grid">
+              <label class="setting-row">
+                <div class="setting-label-line"><span>Master Volume</span><strong class="tabular">${pct(settings.masterVolume)}</strong></div>
+                <input type="range" min="0" max="100" value="${Math.round(settings.masterVolume * 100)}" data-setting="masterVolume" />
+              </label>
+              <label class="setting-row">
+                <div class="setting-label-line"><span>Music Volume</span><strong class="tabular">${pct(settings.musicVolume)}</strong></div>
+                <input type="range" min="0" max="100" value="${Math.round(settings.musicVolume * 100)}" data-setting="musicVolume" />
+              </label>
+              <label class="setting-row">
+                <div class="setting-label-line"><span>SFX Volume</span><strong class="tabular">${pct(settings.sfxVolume)}</strong></div>
+                <input type="range" min="0" max="100" value="${Math.round(settings.sfxVolume * 100)}" data-setting="sfxVolume" />
+              </label>
+              <label class="setting-row">
+                <div class="setting-label-line"><span>Screen Shake</span><strong class="tabular">${pct(settings.screenShake)}</strong></div>
+                <input type="range" min="0" max="100" value="${Math.round(settings.screenShake * 100)}" data-setting="screenShake" />
+              </label>
+            </div>
+            <div class="settings-toggles-grid">
+              <label class="setting-toggle">
+                <input type="checkbox" data-setting="reduceFlashes" ${settings.reduceFlashes ? "checked" : ""} />
+                <span>Reduce Flashing Effects</span>
+              </label>
+              <label class="setting-toggle">
+                <input type="checkbox" data-setting="highContrastTelegraphs" ${settings.highContrastTelegraphs ? "checked" : ""} />
+                <span>High-Contrast Telegraphs</span>
+              </label>
+              <label class="setting-toggle">
+                <input type="checkbox" data-setting="showInRunHints" ${settings.showInRunHints ? "checked" : ""} />
+                <span>In-Run Hints &amp; Tips</span>
+              </label>
+              <label class="setting-toggle">
+                <input type="checkbox" data-setting="showPerfHud" ${settings.showPerfHud ? "checked" : ""} />
+                <span>Show Performance HUD (FPS / p95 ms)</span>
+              </label>
+            </div>
+
+            <div class="rebind-section">
+              <div class="rebind-header">
+                <div>
+                  <p class="section-label">Controls &amp; Key Rebinding</p>
+                  <span class="rebind-note">ESC is reserved for Pause / Back. Gamepad auto-switches on input.</span>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" data-action="reset-bindings">Reset Defaults</button>
+              </div>
+              ${rebindMessage ? `<div class="rebind-status">${escapeHtml(rebindMessage)}</div>` : ""}
+              <div class="rebind-grid">${rebindRows}</div>
+            </div>
           </div>
         </div>
 
         <div class="screen-footer">
           <button type="button" class="btn btn-amber btn-sm" data-action="play-tutorial">Play Tutorial</button>
           <button type="button" class="btn btn-primary btn-sm" data-action="close-settings">Done</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderCloudConflictModalHtml(conflict: CloudConflictState): string {
+  const l = conflict.localSummary;
+  const r = conflict.remoteSummary;
+
+  const statRow = (
+    label: string,
+    localVal: string | number,
+    remoteVal: string | number,
+    localNum?: number,
+    remoteNum?: number,
+  ) => {
+    const lHi = localNum !== undefined && remoteNum !== undefined && localNum > remoteNum;
+    const rHi = localNum !== undefined && remoteNum !== undefined && remoteNum > localNum;
+    return `
+      <div class="conflict-stat-row">
+        <span class="conflict-stat-label">${escapeHtml(label)}</span>
+        <strong class="tabular${lHi ? " diff-higher" : ""}">${escapeHtml(String(localVal))}</strong>
+        <strong class="tabular${rHi ? " diff-higher" : ""}">${escapeHtml(String(remoteVal))}</strong>
+      </div>
+    `;
+  };
+
+  return `
+    <div id="overlay-cloud-conflict" class="overlay-screen overlay-modal" role="dialog" aria-modal="true" aria-labelledby="conflict-title">
+      <div class="screen-shell compact conflict-shell">
+        <div class="screen-header">
+          <div class="screen-title-group">
+            <span class="screen-eyebrow">Puter Cloud Sync · Action Required</span>
+            <h2 id="conflict-title" class="screen-title">Cloud Save Conflict</h2>
+          </div>
+        </div>
+
+        <div class="screen-body conflict-body">
+          <p class="conflict-reason">${escapeHtml(conflict.reason)}</p>
+          <div class="conflict-grid">
+            <div class="conflict-col-head">
+              <span>Metric</span>
+              <span class="conflict-badge local">This Device (Local)</span>
+              <span class="conflict-badge cloud">Puter Cloud · ${escapeHtml(conflict.deviceLabel)}</span>
+            </div>
+            ${statRow("Callsign", l.callsign, r.callsign)}
+            ${statRow("Chronodust", l.chronodust, r.chronodust, l.chronodust, r.chronodust)}
+            ${statRow("Victories / Runs", `${l.victories}/${l.totalRuns}`, `${r.victories}/${r.totalRuns}`, l.victories * 1000 + l.totalRuns, r.victories * 1000 + r.totalRuns)}
+            ${statRow("Best Score", l.bestScore.toLocaleString(), r.bestScore.toLocaleString(), l.bestScore, r.bestScore)}
+            ${statRow("Best Ascension", `A${l.bestAscension}`, `A${r.bestAscension}`, l.bestAscension, r.bestAscension)}
+            ${statRow("Aspects Unlocked", l.aspectsUnlocked, r.aspectsUnlocked, l.aspectsUnlocked, r.aspectsUnlocked)}
+            ${statRow("Loadouts Unlocked", l.loadoutsUnlocked, r.loadoutsUnlocked, l.loadoutsUnlocked, r.loadoutsUnlocked)}
+            ${statRow("Upgrade Levels", l.upgradeLevels, r.upgradeLevels, l.upgradeLevels, r.upgradeLevels)}
+            ${statRow("Tutorial", l.tutorialCompleted ? "Done" : "Incomplete", r.tutorialCompleted ? "Done" : "Incomplete", l.tutorialCompleted ? 1 : 0, r.tutorialCompleted ? 1 : 0)}
+            ${statRow("Revision", l.revision > 0 ? `rev ${l.revision}` : "Guest", `rev ${r.revision}`)}
+            ${statRow("Last Synced", formatSyncTimestamp(l.updatedAt), formatSyncTimestamp(r.updatedAt))}
+          </div>
+          <div class="conflict-tip">
+            <strong>Merge Best Progress</strong> keeps all unlocked Aspects &amp; Loadouts plus your highest Dust, Upgrades, Wins, Scores, and Ascension.
+          </div>
+          <div class="conflict-actions">
+            <button id="btn-conflict-merge" type="button" class="btn btn-amber" data-action="conflict-merge">
+              Merge Best Progress
+            </button>
+            <button id="btn-conflict-local" type="button" class="btn btn-primary" data-action="conflict-keep-local">
+              Keep Local (Overwrite Cloud)
+            </button>
+            <button id="btn-conflict-cloud" type="button" class="btn btn-ghost" data-action="conflict-use-cloud">
+              Use Cloud (Overwrite Local)
+            </button>
+          </div>
+        </div>
+
+        <div class="screen-footer">
+          <span style="font-size:11px;color:var(--text-muted)">Auto-sync is paused until you pick a resolution.</span>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="conflict-cancel">Decide Later</button>
         </div>
       </div>
     </div>

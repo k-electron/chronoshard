@@ -1,7 +1,18 @@
-import type { InputState } from "../sim/types.js";
+import {
+  DEFAULT_KEY_BINDINGS,
+  applyRadialDeadzone,
+  resolveKeyBindings,
+} from "../sim/inputBindings.js";
+import type { ActionId, InputState, KeyBindingMap } from "../sim/types.js";
 
 const STALE_INPUT_MS = 1200;
 const MAX_CAST_QUEUE = 4;
+const VIRTUAL_AIM_MIN_DIST = 110;
+const VIRTUAL_AIM_RANGE = 120;
+const VIRTUAL_AIM_SMOOTH_RATE = 18;
+const POINTER_SWITCH_THRESHOLD_PX = 2;
+
+export type InputDevice = "keyboard" | "gamepad";
 
 interface BufferedPress {
   readonly at: number;
@@ -10,6 +21,25 @@ interface BufferedPress {
 
 interface BufferedCastPress extends BufferedPress {
   readonly slot: number;
+}
+
+interface RebindCapture {
+  readonly onCapture: (code: string) => void;
+  readonly onCancel: () => void;
+}
+
+interface GamepadSample {
+  readonly connected: boolean;
+  readonly moveX: number;
+  readonly moveY: number;
+  readonly aimX: number;
+  readonly aimY: number;
+  readonly dashPressed: boolean;
+  readonly cyclePressed: boolean;
+  readonly firePressed: boolean;
+  readonly castSlots: number[];
+  readonly pausePressed: boolean;
+  readonly anyCombatActivity: boolean;
 }
 
 export interface InputControllerOptions {
@@ -21,6 +51,8 @@ export interface InputControllerOptions {
   readonly onDeckToggle?: () => void;
   readonly onFirstInput?: () => void;
   readonly onSelectSlotChange?: (slot: number | null) => void;
+  readonly getPlayerWorldPos?: () => { x: number; y: number } | null;
+  readonly onInputDeviceChange?: (device: InputDevice) => void;
   readonly screenToWorld: (clientX: number, clientY: number) => { x: number; y: number };
 }
 
@@ -30,13 +62,38 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
+function isButtonDown(button: GamepadButton | undefined): boolean {
+  return Boolean(button && (button.pressed || button.value > 0.5));
+}
+
+function getActiveGamepad(): Gamepad | null {
+  if (typeof navigator === "undefined" || typeof navigator.getGamepads !== "function") {
+    return null;
+  }
+  try {
+    const pads = navigator.getGamepads();
+    for (const pad of pads) {
+      if (pad?.connected) return pad;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export class InputController {
   private readonly opts: InputControllerOptions;
   private readonly heldKeys = new Set<string>();
   private canvasEl: HTMLElement | null = null;
+  private bindings: KeyBindingMap = { ...DEFAULT_KEY_BINDINGS };
+  private lastInputDevice: InputDevice = "keyboard";
+  private rebindCapture: RebindCapture | null = null;
 
   private pointerClientX = window.innerWidth * 0.5;
   private pointerClientY = window.innerHeight * 0.5;
+  private virtualAimOffset: { x: number; y: number } = { x: 180, y: 0 };
+  private prevGamepadButtons: boolean[] = [];
+  private lastSampleMs = 0;
 
   private dashPending: BufferedPress | null = null;
   private cyclePending: BufferedPress | null = null;
@@ -84,7 +141,35 @@ export class InputController {
       this.canvasEl.removeEventListener("pointerdown", this.onPointerDownBound);
       this.canvasEl = null;
     }
+    this.cancelRebindCapture();
     this.clearAll();
+  }
+
+  public setBindings(overrides?: Partial<Record<ActionId, string>>): void {
+    this.bindings = resolveKeyBindings(overrides);
+  }
+
+  public getBindings(): KeyBindingMap {
+    return { ...this.bindings };
+  }
+
+  public getInputDevice(): InputDevice {
+    return this.lastInputDevice;
+  }
+
+  public startRebindCapture(onCapture: (code: string) => void, onCancel: () => void): void {
+    this.cancelRebindCapture();
+    this.rebindCapture = { onCapture, onCancel };
+  }
+
+  public cancelRebindCapture(): void {
+    const pending = this.rebindCapture;
+    this.rebindCapture = null;
+    pending?.onCancel();
+  }
+
+  public isCapturingRebind(): boolean {
+    return this.rebindCapture !== null;
   }
 
   public clearAll(): void {
@@ -121,15 +206,33 @@ export class InputController {
   }
 
   public getAimWorld(): { x: number; y: number } {
+    if (this.lastInputDevice === "gamepad") {
+      const playerPos = this.opts.getPlayerWorldPos?.();
+      if (playerPos) {
+        return {
+          x: playerPos.x + this.virtualAimOffset.x,
+          y: playerPos.y + this.virtualAimOffset.y,
+        };
+      }
+    }
     return this.opts.screenToWorld(this.pointerClientX, this.pointerClientY);
   }
 
   public sample(): InputState {
     const now = performance.now();
-    const active = this.opts.isCombatActive() && !this.opts.isPaused();
-    const aim = this.getAimWorld();
+    const dt =
+      this.lastSampleMs > 0 ? Math.min(0.1, Math.max(0, (now - this.lastSampleMs) / 1000)) : 0;
+    this.lastSampleMs = now;
 
+    const pad = this.pollGamepad();
+    if (pad.pausePressed && (this.opts.isCombatActive() || this.opts.isPaused())) {
+      this.setInputDevice("gamepad");
+      this.opts.onPauseToggle();
+    }
+
+    const active = this.opts.isCombatActive() && !this.opts.isPaused();
     if (!active) {
+      const aim = this.getAimWorld();
       return {
         moveX: 0,
         moveY: 0,
@@ -142,12 +245,32 @@ export class InputController {
       };
     }
 
+    if (pad.connected && pad.anyCombatActivity) {
+      this.setInputDevice("gamepad");
+      this.opts.onFirstInput?.();
+    }
+
+    const rsMag = Math.hypot(pad.aimX, pad.aimY);
+    if (rsMag > 0) {
+      const dirX = pad.aimX / rsMag;
+      const dirY = pad.aimY / rsMag;
+      const dist = VIRTUAL_AIM_MIN_DIST + rsMag * VIRTUAL_AIM_RANGE;
+      const blend = dt > 0 ? 1 - Math.exp(-VIRTUAL_AIM_SMOOTH_RATE * dt) : 1;
+      this.virtualAimOffset = {
+        x: this.virtualAimOffset.x + (dirX * dist - this.virtualAimOffset.x) * blend,
+        y: this.virtualAimOffset.y + (dirY * dist - this.virtualAimOffset.y) * blend,
+      };
+    }
+
     let moveX = 0;
     let moveY = 0;
-    if (this.heldKeys.has("KeyA") || this.heldKeys.has("ArrowLeft")) moveX -= 1;
-    if (this.heldKeys.has("KeyD") || this.heldKeys.has("ArrowRight")) moveX += 1;
-    if (this.heldKeys.has("KeyW") || this.heldKeys.has("ArrowUp")) moveY -= 1;
-    if (this.heldKeys.has("KeyS") || this.heldKeys.has("ArrowDown")) moveY += 1;
+    if (this.isHeldMovement("moveLeft", "ArrowLeft")) moveX -= 1;
+    if (this.isHeldMovement("moveRight", "ArrowRight")) moveX += 1;
+    if (this.isHeldMovement("moveUp", "ArrowUp")) moveY -= 1;
+    if (this.isHeldMovement("moveDown", "ArrowDown")) moveY += 1;
+
+    moveX += pad.moveX;
+    moveY += pad.moveY;
 
     const len = Math.hypot(moveX, moveY);
     if (len > 1) {
@@ -155,7 +278,11 @@ export class InputController {
       moveY /= len;
     }
 
-    let dashPressed = false;
+    for (const slot of pad.castSlots) {
+      this.queueCastSlot(slot);
+    }
+
+    let dashPressed = pad.dashPressed;
     if (this.dashPending) {
       if (!this.dashPending.seen || now - this.dashPending.at <= STALE_INPUT_MS) {
         dashPressed = true;
@@ -163,7 +290,7 @@ export class InputController {
       this.dashPending = null;
     }
 
-    let cyclePressed = false;
+    let cyclePressed = pad.cyclePressed;
     if (this.cyclePending) {
       if (!this.cyclePending.seen || now - this.cyclePending.at <= STALE_INPUT_MS) {
         cyclePressed = true;
@@ -186,6 +313,13 @@ export class InputController {
     }
 
     let firePressed = false;
+    if (pad.firePressed) {
+      if (this.selectedSlot !== null && castSlot === null) {
+        castSlot = this.selectedSlot;
+      } else {
+        firePressed = true;
+      }
+    }
     if (this.firePending) {
       if (!this.firePending.seen || now - this.firePending.at <= STALE_INPUT_MS) {
         if (this.selectedSlot !== null && castSlot === null) {
@@ -197,6 +331,7 @@ export class InputController {
       this.firePending = null;
     }
 
+    const aim = this.getAimWorld();
     return {
       moveX,
       moveY,
@@ -209,7 +344,116 @@ export class InputController {
     };
   }
 
+  private setInputDevice(device: InputDevice): void {
+    if (this.lastInputDevice === device) return;
+    this.lastInputDevice = device;
+    this.opts.onInputDeviceChange?.(device);
+  }
+
+  private isCodeBoundToAnyAction(code: string): boolean {
+    const values = Object.values(this.bindings);
+    return values.includes(code);
+  }
+
+  private isHeldMovement(
+    action: "moveUp" | "moveDown" | "moveLeft" | "moveRight",
+    alias: string,
+  ): boolean {
+    if (this.heldKeys.has(this.bindings[action])) return true;
+    return !this.isCodeBoundToAnyAction(alias) && this.heldKeys.has(alias);
+  }
+
+  private isMovementCode(code: string): boolean {
+    return (
+      code === this.bindings.moveUp ||
+      code === this.bindings.moveDown ||
+      code === this.bindings.moveLeft ||
+      code === this.bindings.moveRight ||
+      ((code === "ArrowUp" ||
+        code === "ArrowDown" ||
+        code === "ArrowLeft" ||
+        code === "ArrowRight") &&
+        !this.isCodeBoundToAnyAction(code))
+    );
+  }
+
+  private pollGamepad(): GamepadSample {
+    const gp = getActiveGamepad();
+    if (!gp) {
+      this.prevGamepadButtons = [];
+      return {
+        connected: false,
+        moveX: 0,
+        moveY: 0,
+        aimX: 0,
+        aimY: 0,
+        dashPressed: false,
+        cyclePressed: false,
+        firePressed: false,
+        castSlots: [],
+        pausePressed: false,
+        anyCombatActivity: false,
+      };
+    }
+
+    const prev = this.prevGamepadButtons;
+    const nextButtons = gp.buttons.map((b) => isButtonDown(b));
+    this.prevGamepadButtons = nextButtons;
+
+    const justPressed = (index: number): boolean => Boolean(nextButtons[index] && !prev[index]);
+
+    const move = applyRadialDeadzone(gp.axes[0] ?? 0, gp.axes[1] ?? 0, 0.2, 1.1);
+    const aim = applyRadialDeadzone(gp.axes[2] ?? 0, gp.axes[3] ?? 0, 0.22, 1.2);
+
+    const dashPressed = justPressed(0) || justPressed(5);
+    const cyclePressed = justPressed(6);
+    const firePressed = justPressed(7);
+    const pausePressed = justPressed(9);
+
+    const castSlots: number[] = [];
+    if (justPressed(2)) castSlots.push(0); // X
+    if (justPressed(3)) castSlots.push(1); // Y
+    if (justPressed(1)) castSlots.push(2); // B
+    if (justPressed(4)) castSlots.push(3); // LB
+
+    const anyCombatActivity =
+      Math.hypot(move.x, move.y) > 0 ||
+      Math.hypot(aim.x, aim.y) > 0 ||
+      dashPressed ||
+      cyclePressed ||
+      firePressed ||
+      castSlots.length > 0;
+
+    return {
+      connected: true,
+      moveX: move.x,
+      moveY: move.y,
+      aimX: aim.x,
+      aimY: aim.y,
+      dashPressed,
+      cyclePressed,
+      firePressed,
+      castSlots,
+      pausePressed,
+      anyCombatActivity,
+    };
+  }
+
   private handleKeyDown(e: KeyboardEvent): void {
+    if (this.rebindCapture) {
+      if (e.repeat) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const pending = this.rebindCapture;
+      this.rebindCapture = null;
+      if (e.code === "Escape") {
+        pending.onCancel();
+      } else {
+        pending.onCapture(e.code);
+      }
+      return;
+    }
+
     if (isEditableTarget(e.target)) return;
 
     const combat = this.opts.isCombatActive();
@@ -229,18 +473,10 @@ export class InputController {
     }
 
     // Track held movement codes continuously
-    if (
-      e.code === "KeyW" ||
-      e.code === "KeyA" ||
-      e.code === "KeyS" ||
-      e.code === "KeyD" ||
-      e.code === "ArrowUp" ||
-      e.code === "ArrowDown" ||
-      e.code === "ArrowLeft" ||
-      e.code === "ArrowRight"
-    ) {
+    if (this.isMovementCode(e.code)) {
       this.heldKeys.add(e.code);
       if (combat && !paused) {
+        this.setInputDevice("keyboard");
         this.opts.onFirstInput?.();
       }
       return;
@@ -248,17 +484,19 @@ export class InputController {
 
     if (e.repeat) return;
 
-    if (e.code === "KeyM") {
+    this.setInputDevice("keyboard");
+
+    if (e.code === this.bindings.mute) {
       this.opts.onMuteToggle();
       return;
     }
 
-    if (e.code === "KeyC") {
+    if (e.code === this.bindings.codex) {
       this.opts.onCodexToggle?.();
       return;
     }
 
-    if (e.code === "Tab") {
+    if (e.code === this.bindings.deck) {
       if (combat || paused) {
         e.preventDefault();
         this.opts.onDeckToggle?.();
@@ -266,7 +504,7 @@ export class InputController {
       return;
     }
 
-    if (e.code === "Escape" || e.code === "KeyP") {
+    if (e.code === "Escape" || (e.code === "KeyP" && !this.isCodeBoundToAnyAction("KeyP"))) {
       if (combat || paused) {
         e.preventDefault();
         this.opts.onPauseToggle();
@@ -276,24 +514,27 @@ export class InputController {
 
     if (!combat || paused) return;
 
-    if (e.code === "KeyR") {
+    if (e.code === this.bindings.cycleHand) {
       this.queueCycleHand();
       return;
     }
 
-    if (e.code === "Space" || e.code === "ShiftLeft" || e.code === "ShiftRight") {
+    if (
+      e.code === this.bindings.dash ||
+      ((e.code === "ShiftLeft" || e.code === "ShiftRight") && !this.isCodeBoundToAnyAction(e.code))
+    ) {
       this.dashPending = { at: performance.now(), seen: false };
       this.opts.onFirstInput?.();
       return;
     }
 
-    if (e.code === "Digit1" || e.key === "1") {
+    if (e.code === this.bindings.cast1) {
       this.queueCastSlot(0);
-    } else if (e.code === "Digit2" || e.key === "2") {
+    } else if (e.code === this.bindings.cast2) {
       this.queueCastSlot(1);
-    } else if (e.code === "Digit3" || e.key === "3") {
+    } else if (e.code === this.bindings.cast3) {
       this.queueCastSlot(2);
-    } else if (e.code === "Digit4" || e.key === "4") {
+    } else if (e.code === this.bindings.cast4) {
       this.queueCastSlot(3);
     }
   }
@@ -303,12 +544,19 @@ export class InputController {
   }
 
   private handlePointerMove(e: PointerEvent): void {
+    if (
+      Math.hypot(e.clientX - this.pointerClientX, e.clientY - this.pointerClientY) >=
+      POINTER_SWITCH_THRESHOLD_PX
+    ) {
+      this.setInputDevice("keyboard");
+    }
     this.pointerClientX = e.clientX;
     this.pointerClientY = e.clientY;
   }
 
   private handlePointerDown(e: PointerEvent): void {
     if (e.button !== 0) return;
+    this.setInputDevice("keyboard");
     this.pointerClientX = e.clientX;
     this.pointerClientY = e.clientY;
     if (!this.opts.isCombatActive() || this.opts.isPaused()) return;

@@ -7,22 +7,37 @@ import {
   getUpgradeCostForLevel,
   getUpgradeDef,
 } from "./content/aspects";
+import { ACTION_ORDER, isValidKeyCode, resolveKeyBindings } from "./inputBindings";
 import { hashSeed } from "./rng";
 import type {
+  ActionId,
   AspectId,
   AspectLoadoutId,
   GameSettings,
+  RunState,
   RunSummary,
   SanctumSave,
   SanctumUpgradeId,
+  ScreenId,
 } from "./types";
 
 export const SAVE_VERSION = 1;
 export const SAVE_STORAGE_KEY = "chronoshard_sanctum_v1";
+export const SAVE_BACKUP_KEY = "chronoshard_sanctum_v1_bak";
+export const ACTIVE_RUN_STORAGE_KEY = "chronoshard_active_run_v1";
+export const ACTIVE_RUN_BACKUP_KEY = "chronoshard_active_run_v1_bak";
+export const SAFE_RESUME_SCREENS: readonly ScreenId[] = [
+  "map",
+  "reward",
+  "forge",
+  "vault",
+  "event",
+];
 
 export interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
 }
 
 const DEFAULT_UPGRADES: Record<SanctumUpgradeId, number> = {
@@ -42,7 +57,24 @@ export const DEFAULT_SETTINGS: GameSettings = {
   reduceFlashes: false,
   highContrastTelegraphs: false,
   showInRunHints: true,
+  showPerfHud: false,
 };
+
+function sanitizeKeyBindingsPatch(raw: unknown): Partial<Record<ActionId, string>> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const cleaned: Partial<Record<ActionId, string>> = {};
+  let hasAny = false;
+  for (const action of ACTION_ORDER) {
+    const val = raw[action];
+    if (isValidKeyCode(val)) {
+      cleaned[action] = val;
+      hasAny = true;
+    }
+  }
+  if (!hasAny) return undefined;
+  const resolved = resolveKeyBindings(cleaned);
+  return { ...resolved };
+}
 
 function clampUnit(v: unknown, fallback: number): number {
   if (typeof v !== "number" || !Number.isFinite(v)) return fallback;
@@ -196,6 +228,7 @@ export function migrateSave(raw: unknown): SanctumSave {
   }
   if (isRecord(raw.settings)) {
     const s = raw.settings;
+    const keyBindings = sanitizeKeyBindingsPatch(s.keyBindings);
     base.settings = {
       masterVolume: clampUnit(s.masterVolume, DEFAULT_SETTINGS.masterVolume),
       musicVolume: clampUnit(s.musicVolume, DEFAULT_SETTINGS.musicVolume),
@@ -209,6 +242,9 @@ export function migrateSave(raw: unknown): SanctumSave {
           : DEFAULT_SETTINGS.highContrastTelegraphs,
       showInRunHints:
         typeof s.showInRunHints === "boolean" ? s.showInRunHints : DEFAULT_SETTINGS.showInRunHints,
+      showPerfHud:
+        typeof s.showPerfHud === "boolean" ? s.showPerfHud : DEFAULT_SETTINGS.showPerfHud,
+      ...(keyBindings ? { keyBindings } : {}),
     };
   }
 
@@ -227,21 +263,32 @@ export function serializeSave(save: SanctumSave): string {
   return JSON.stringify(save);
 }
 
-export function loadSave(storage?: StorageLike): SanctumSave {
-  if (!storage) return createDefaultSave();
-  const rawStr = storage.getItem(SAVE_STORAGE_KEY);
-  if (!rawStr) return createDefaultSave();
+function tryParseSaveJson(rawStr: string | null): SanctumSave | null {
+  if (!rawStr) return null;
   try {
     const parsed: unknown = JSON.parse(rawStr);
     const migrated = migrateSave(parsed);
-    return validateSave(migrated) ? migrated : createDefaultSave();
+    return validateSave(migrated) ? migrated : null;
   } catch {
-    return createDefaultSave();
+    return null;
   }
+}
+
+export function loadSave(storage?: StorageLike): SanctumSave {
+  if (!storage) return createDefaultSave();
+  const primary = tryParseSaveJson(storage.getItem(SAVE_STORAGE_KEY));
+  if (primary) return primary;
+  const backup = tryParseSaveJson(storage.getItem(SAVE_BACKUP_KEY));
+  if (backup) return backup;
+  return createDefaultSave();
 }
 
 export function persistSave(save: SanctumSave, storage?: StorageLike): void {
   if (!storage) return;
+  const previous = storage.getItem(SAVE_STORAGE_KEY);
+  if (previous && tryParseSaveJson(previous) !== null) {
+    storage.setItem(SAVE_BACKUP_KEY, previous);
+  }
   storage.setItem(SAVE_STORAGE_KEY, serializeSave(save));
 }
 
@@ -490,6 +537,13 @@ export function completeTutorial(save: SanctumSave): boolean {
  * Update persistent audio/accessibility/hint settings cleanly.
  */
 export function updateSettings(save: SanctumSave, patch: Partial<GameSettings>): void {
+  const hasBindingsPatch = "keyBindings" in patch;
+  const nextBindings = hasBindingsPatch
+    ? patch.keyBindings
+      ? sanitizeKeyBindingsPatch(patch.keyBindings)
+      : undefined
+    : save.settings.keyBindings;
+
   save.settings = {
     masterVolume:
       patch.masterVolume !== undefined
@@ -515,5 +569,89 @@ export function updateSettings(save: SanctumSave, patch: Partial<GameSettings>):
         : save.settings.highContrastTelegraphs,
     showInRunHints:
       patch.showInRunHints !== undefined ? patch.showInRunHints : save.settings.showInRunHints,
+    showPerfHud:
+      patch.showPerfHud !== undefined ? patch.showPerfHud : (save.settings.showPerfHud ?? false),
+    ...(nextBindings ? { keyBindings: nextBindings } : {}),
   };
+}
+
+function tryParseActiveRunJson(rawStr: string | null): RunState | null {
+  if (!rawStr) return null;
+  try {
+    const parsed: unknown = JSON.parse(rawStr);
+    if (!isRecord(parsed)) return null;
+    if (parsed.mode !== "standard" && parsed.mode !== "daily") return null;
+    if (
+      typeof parsed.screen !== "string" ||
+      !SAFE_RESUME_SCREENS.includes(parsed.screen as ScreenId)
+    ) {
+      return null;
+    }
+    if (typeof parsed.seed !== "number" || !Number.isFinite(parsed.seed)) return null;
+    if (typeof parsed.act !== "number" || parsed.act < 1 || parsed.act > 3) return null;
+    if (typeof parsed.hp !== "number" || !Number.isFinite(parsed.hp) || parsed.hp <= 0) return null;
+    if (typeof parsed.maxHp !== "number" || !Number.isFinite(parsed.maxHp) || parsed.maxHp <= 0) {
+      return null;
+    }
+    if (!Array.isArray(parsed.deck) || !Array.isArray(parsed.relics)) return null;
+    if (
+      !isRecord(parsed.map) ||
+      !Array.isArray(parsed.map.nodes) ||
+      parsed.map.nodes.length === 0
+    ) {
+      return null;
+    }
+    if (!Array.isArray(parsed.mapsByAct) || parsed.mapsByAct.length < 1) return null;
+    if (parsed.summary !== null && parsed.summary !== undefined) return null;
+    return { ...(parsed as unknown as RunState), arena: null };
+  } catch {
+    return null;
+  }
+}
+
+export function clearActiveRun(storage?: StorageLike): void {
+  if (!storage) return;
+  if (typeof storage.removeItem === "function") {
+    storage.removeItem(ACTIVE_RUN_STORAGE_KEY);
+    storage.removeItem(ACTIVE_RUN_BACKUP_KEY);
+  } else {
+    storage.setItem(ACTIVE_RUN_STORAGE_KEY, "");
+    storage.setItem(ACTIVE_RUN_BACKUP_KEY, "");
+  }
+}
+
+/**
+ * Snapshot a live outer-loop run (map, reward, forge, vault, or event) safely with .bak backup.
+ * Strips any transient arena state so resumes always start cleanly at a safe boundary.
+ */
+export function persistActiveRun(run: RunState | null, storage?: StorageLike): boolean {
+  if (!storage) return false;
+  if (run === null) {
+    clearActiveRun(storage);
+    return false;
+  }
+  if (
+    run.mode === "tutorial" ||
+    !SAFE_RESUME_SCREENS.includes(run.screen) ||
+    run.hp <= 0 ||
+    run.summary !== null
+  ) {
+    return false;
+  }
+  const previous = storage.getItem(ACTIVE_RUN_STORAGE_KEY);
+  if (previous && tryParseActiveRunJson(previous) !== null) {
+    storage.setItem(ACTIVE_RUN_BACKUP_KEY, previous);
+  }
+  const snapshot: RunState = { ...run, arena: null };
+  storage.setItem(ACTIVE_RUN_STORAGE_KEY, JSON.stringify(snapshot));
+  return true;
+}
+
+export function loadActiveRun(storage?: StorageLike): RunState | null {
+  if (!storage) return null;
+  const primary = tryParseActiveRunJson(storage.getItem(ACTIVE_RUN_STORAGE_KEY));
+  if (primary) return primary;
+  const backup = tryParseActiveRunJson(storage.getItem(ACTIVE_RUN_BACKUP_KEY));
+  if (backup) return backup;
+  return null;
 }

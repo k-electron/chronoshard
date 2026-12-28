@@ -11,7 +11,7 @@
 ## Crawl → Walk → Run Milestones
 1. **Crawl (Vertical Slice):** Headless deterministic arena sim, kinetic time dilation, 4-card hand + Flux, 3 enemy types + 1 boss, Prism cascade evaluator, PixiJS v8 arena + Web Audio synth, playable start→combat→reward→retry. *(Complete)*
 2. **Walk (Full Core Loop):** **36 cards** with `+` upgrades, **30 Prism relics** with Diablo affixes, **15-enemy bestiary (12 regular/elite archetypes + 3 bespoke multi-phase Act bosses)**, **12 mystery events**, Elemental Reactions & Hand Cycling (`R`), branching 3-Act map, Sanctum Hub, local versioned saves + export/import codes. *(Complete)*
-3. **Run (Full-Stack Polish & Stage 1 Overdrive):** Cloudflare D1-backed Daily Seeded Runs, Global/Daily Leaderboards, Cloud Save sync, **7-Stage Guided Tutorial**, **4-Tab Prism Codex**, **Adaptive Web Audio Music Sequencer**, **Settings & Accessibility**, **priority-truncated obstacle steering**, **6 arena templates with destructible crystal cover & Heat Vents**, **guaranteed pre-boss map pacing** (no forced pre-boss Elite, no back-to-back Elites), **Ascension 1–10 named rule mutators**, **Aspect alternate loadouts**, **Chrono Warp** slow-mo floor fields, live card aim previews & cascade tooltips, Deck/Pile inspector (`Tab`), compact `1024×600` & `1280×720` Playwright playtesting, and live Cloudflare Workers deployment. *(Complete)*
+3. **Run (Full-Stack Polish, Stage 1 & Stage 2):** Cloudflare D1-backed Daily Seeded Runs & Global/Daily Leaderboards, **optional Puter.com Cloud Save** (lazy-loaded client SDK, guest-first local play, revision tracking, and **Cloud vs Local Conflict Modal** with Merge Best Progress / Keep Local / Use Cloud), **crash-safe `.bak` local persistence & mid-run Suspend/Resume (`Continue Run`)**, **rebindable controls & Gamepad API support** with radial analog deadzones and dynamic HUD glyphs, **modal focus trapping** & safe-area HUD insets, **optional FPS / p95 ms Performance HUD**, **7-Stage Guided Tutorial**, **4-Tab Prism Codex**, **Adaptive Web Audio Music Sequencer**, **Settings & Accessibility**, **priority-truncated obstacle steering**, **6 arena templates with destructible crystal cover & Heat Vents**, **guaranteed pre-boss map pacing**, **Ascension 1–10 named rule mutators**, **Aspect alternate loadouts**, **Chrono Warp** slow-mo floor fields, live card aim previews & cascade tooltips, Deck/Pile inspector (`Tab`), `1024×600` & `1280×720` Playwright playtesting, and live Cloudflare Workers deployment. *(Complete)*
 
 ## Feature Index
 | Feature | Owner | Status |
@@ -29,19 +29,23 @@
 | 7-Stage Guided Tutorial ("Chrono Crucible") | `src/sim/tutorial.ts` | Implemented |
 | 3-Act Branching Map DAG w/ Pre-Boss & Elite Pacing | `src/sim/mapGen.ts` | Implemented |
 | Outer-Loop Run State Machine | `src/sim/run.ts` | Implemented |
-| Versioned Local/Export Saves + Loadouts + Settings | `src/sim/save.ts` | Implemented |
-| Cloudflare Worker API + D1 | `src/worker/` | Implemented |
-| PixiJS v8 Renderer (Act Themes, Aim Previews, Beacon) | `src/render/` | Implemented |
+| Crash-Safe `.bak` Saves, Mid-Run Resume & Settings | `src/sim/save.ts` | Implemented |
+| Optional Puter.com Cloud Sync & Conflict Resolution | `src/sim/cloudSync.ts`, `src/net/puterSync.ts` | Implemented |
+| Rebindable Action Map & Gamepad Analog Deadzones | `src/sim/inputBindings.ts`, `src/ui/input.ts` | Implemented |
+| Cloudflare Worker API + D1 (Leaderboards, Daily, Legacy Sync) | `src/worker/` | Implemented |
+| PixiJS v8 Renderer & 60-Sample Ring-Buffer Perf Telemetry | `src/render/` | Implemented |
 | Adaptive Procedural Web Audio Synth & Music | `src/audio/` | Implemented |
-| Game UI/HUD, Sanctum Loadouts, Codex, Deck Viewer & Settings | `src/ui/` | Implemented |
+| Game UI/HUD, Focus-Trapped Modals, Conflict Resolver & Perf Pill | `src/ui/` | Implemented |
 
 ## Controls
-- **Move:** `WASD` or Arrow Keys (accelerates time to 100%)
-- **Aim:** Mouse cursor (hovering a card previews its exact AoE/cone/beam/mine shape!)
-- **Dash (i-frames + graze):** `Space` or `Shift`
-- **Cast Card 1–4:** `1` / `2` / `3` / `4` or click card tile (left-click quick-casts first affordable)
-- **Cycle Hand (15 Flux; 20 at A7+, 4s CD):** `R` or click Cycle button
+*(All actions except `Esc` are rebindable in **Settings**, with automatic conflict swapping. Gamepads auto-switch HUD glyphs on input.)*
+- **Move:** `WASD` / Arrow Keys / Left Stick (accelerates time to 100%)
+- **Aim:** Mouse cursor or Right Stick (hovering a card previews its exact AoE/cone/beam/mine shape!)
+- **Dash (i-frames + graze):** `Space` / `Shift` / Gamepad `A` or `RB`
+- **Cast Card 1–4:** `1` / `2` / `3` / `4` / click tile / Gamepad `X`, `Y`, `B`, `LB`
+- **Cycle Hand (15 Flux; 20 at A7+, 4s CD):** `R` / click Cycle / Gamepad `LT`
 - **Prism Codex:** `C` or `?` icon
 - **Deck / Pile Inspector:** `Tab` or click `D / R / X` counts
-- **Pause:** `Esc` or `P`
+- **Pause:** `Esc` or `P` / Gamepad `Start` *(reserved)*
 - **Mute:** `M`
+
