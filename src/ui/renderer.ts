@@ -52,8 +52,10 @@ import {
   renderTutorialCompleteModalHtml,
   renderVaultOverlayHtml,
 } from "./overlays.js";
+import { renderCardArtHtml, renderElementIconHtml } from "./pixelIcons.js";
 import {
   ELEMENT_META,
+  STATUS_LABEL,
   escapeHtml,
   getCardDescription,
   getCardSummaryStat,
@@ -214,14 +216,13 @@ interface HudRefs {
 }
 
 function getCardReactionHint(element: string, status?: string): string {
-  if (status === "stasis")
-    return "Applies Stasis (65% slow). Follow with Chrono/Kinetic → SHATTER!";
-  if (status === "fracture") return "Applies Fracture (+35% dmg). Follow with Pyro → MELTDOWN!";
-  if (status === "scorch") return "Applies Scorch burn. Follow with Chrono → THERMAL SHOCK!";
-  if (element === "chrono") return "Triggers SHATTER on Stasis or THERMAL SHOCK on Scorch.";
-  if (element === "pyro") return "Triggers MELTDOWN AoE blast on Fractured enemies.";
-  if (element === "kinetic") return "Triggers SHATTER burst on enemies in Stasis.";
-  if (element === "aegis") return "Full Aegis block triggers REPRISAL emerald counter-shockwave.";
+  if (status === "stasis") return "Applies Freeze (65% slow). Follow with Clock/Force → SHATTER!";
+  if (status === "fracture") return "Applies Crack (+35% dmg). Follow with Fire → MELTDOWN!";
+  if (status === "scorch") return "Applies Burn DoT. Follow with Clock → THERMAL SHOCK!";
+  if (element === "chrono") return "Pops Freeze (SHATTER) or Burn (THERMAL SHOCK).";
+  if (element === "pyro") return "Triggers MELTDOWN blast on Cracked foes.";
+  if (element === "kinetic") return "Pops Freeze for SHATTER burst.";
+  if (element === "aegis") return "Full Shield block fires a counter blast.";
   return "";
 }
 
@@ -313,7 +314,7 @@ export class UiManager {
         (s) => `<span class="cr-step cr-${escapeHtml(s.kind)}">${escapeHtml(s.valueText)}</span>`,
       )
       .join(`<span class="cr-arrow">→</span>`);
-    ribbon.innerHTML = `<span class="cr-label">CASCADE</span>${pills}<span class="cr-arrow">=</span><strong class="cr-total tabular">${Math.round(total)}${crit ? "★" : ""}</strong>`;
+    ribbon.innerHTML = `<span class="cr-label">GEAR</span>${pills}<span class="cr-arrow">=</span><strong class="cr-total tabular">${Math.round(total)}${crit ? "★" : ""}</strong>`;
     ribbon.classList.remove("hidden", "fade");
     if (this.cascadeFadeTimer !== null) {
       window.clearTimeout(this.cascadeFadeTimer);
@@ -793,27 +794,27 @@ export class UiManager {
               <div id="hud-hp-fill" class="hp-bar-fill"></div>
               <span id="hud-hp" class="hp-bar-text tabular">82 / 82</span>
             </div>
-            <span id="hud-aegis-badge" class="aegis-badge hidden" title="Aegis Shield absorbs hits before HP. Full block triggers REPRISAL shockwave!" aria-label="Aegis shield">
-              <span aria-hidden="true">⬡</span><span id="hud-aegis" class="tabular">0</span>
+            <span id="hud-aegis-badge" class="aegis-badge hidden" title="Shield blocks hits before HP. Full block fires a counter blast!" aria-label="Shield">
+              <span aria-hidden="true">■</span><span id="hud-aegis" class="tabular">0</span>
             </span>
           </div>
           <div class="hud-stats-row">
-            <span class="hud-stat">ACT/FL <strong id="hud-floor" class="tabular">1-1</strong><span id="hud-asc-badge" class="hud-asc-badge tabular hidden"></span></span>
+            <span class="hud-stat">RM <strong id="hud-floor" class="tabular">1-1</strong><span id="hud-asc-badge" class="hud-asc-badge tabular hidden"></span></span>
             <span class="hud-stat">SCORE <strong id="hud-score" class="tabular">0</strong></span>
-            <span id="hud-combo" class="combo-badge inactive tabular" title="Combo grows on Kills and near-miss Grazes">0×</span>
+            <span id="hud-combo" class="combo-badge inactive tabular" title="Combo grows on Kills and bullet Grazes">0×</span>
           </div>
         </div>
 
-        <div id="hud-relic-rack" class="relic-rack glass-pill" aria-label="Equipped Prism Relics"></div>
+        <div id="hud-relic-rack" class="relic-rack glass-pill" aria-label="Equipped Gear"></div>
 
         <div class="hud-top-right">
           <div id="hud-time-flow" class="time-flow time-flow-pill" title="Time crawls at 5% while still, snaps to 100% when moving/dashing/casting" aria-live="off">
             <span class="tf-dot" aria-hidden="true"></span>
-            <span id="hud-time-flow-text" class="tabular">SLOW-MO 5%</span>
+            <span id="hud-time-flow-text" class="tabular">SLOW 5%</span>
           </div>
-          <button id="btn-hud-codex" type="button" class="btn btn-ghost btn-icon" data-action="open-codex" aria-label="Open Prism Codex" title="Prism Codex (C)">?</button>
-          <button id="btn-hud-settings" type="button" class="btn btn-ghost btn-icon" data-action="open-settings" aria-label="Open settings" title="Settings">⚙</button>
-          <button id="btn-mute" type="button" class="btn btn-ghost btn-icon" data-action="toggle-mute" aria-label="Toggle mute" title="Mute (M)">🔊</button>
+          <button id="btn-hud-codex" type="button" class="btn btn-ghost btn-icon" data-action="open-codex" aria-label="Open Field Manual" title="Field Manual (C)">?</button>
+          <button id="btn-hud-settings" type="button" class="btn btn-ghost btn-icon" data-action="open-settings" aria-label="Open options" title="Options">⚙</button>
+          <button id="btn-mute" type="button" class="btn btn-ghost btn-icon" data-action="toggle-mute" aria-label="Toggle mute" title="Mute (M)" data-muted="false"><svg width="14" height="14" viewBox="0 0 14 14" shape-rendering="crispEdges" aria-hidden="true"><rect x="2" y="5" width="2" height="4" fill="#e8e0cf"/><rect x="4" y="4" width="2" height="6" fill="#e8e0cf"/><rect x="6" y="2" width="2" height="10" fill="#e8e0cf"/><rect x="9" y="5" width="1" height="4" fill="#4ec5d4"/><rect x="11" y="3" width="1" height="8" fill="#4ec5d4"/></svg></button>
           <button id="btn-pause" type="button" class="btn btn-ghost btn-icon" data-action="pause-open" aria-label="Pause game" title="Pause (P / Esc)">⏸</button>
         </div>
       </div>
@@ -828,7 +829,7 @@ export class UiManager {
           <span><span class="kbd">SPACE</span> dash</span>
           <span><span class="kbd">1–4</span> cast</span>
           <span><span class="kbd">R</span> cycle</span>
-          <span><span class="kbd">C</span> codex</span>
+          <span><span class="kbd">C</span> manual</span>
         </div>
       </div>
 
@@ -836,7 +837,7 @@ export class UiManager {
         <div id="hud-cascade-ribbon" class="cascade-ribbon hidden" aria-live="off"></div>
         <div class="hud-bottom">
           <div class="hud-side-cluster glass-panel">
-            <div class="flux-readout tabular" title="Flux casts cards & regenerates even in 5% slow-mo">
+            <div class="flux-readout tabular" title="Flux casts cards & refills even in 5% slow-mo">
               <strong id="hud-flux">100</strong>
               <span>/ <span id="hud-flux-max">100</span> FLX</span>
             </div>
@@ -856,7 +857,7 @@ export class UiManager {
           <div id="hud-hand" class="hand-dock" aria-label="Active card hand"></div>
 
           <div class="hud-side-cluster right glass-panel">
-            <div id="hud-dash-pill" class="dash-pill" title="Phase Dash grants i-frames. Graze bullets for +Flux!">
+            <div id="hud-dash-pill" class="dash-pill" title="Dash grants i-frames. Graze bullets for +Flux!">
               <span id="hud-dash-key" class="kbd">SPACE</span>
               <span id="hud-dash-text" class="tabular">READY</span>
             </div>
@@ -956,17 +957,19 @@ export class UiManager {
     const active = arena.timeScale > 0.3;
     refs.timeFlowEl.classList.toggle("active", active);
     refs.timeFlowEl.classList.toggle("warp", inWarp);
-    refs.timeFlowText.textContent = inWarp
-      ? "WARP FIELD!"
-      : active
-        ? `ACTIVE ${pct}%`
-        : `SLOW-MO ${pct}%`;
+    refs.timeFlowText.textContent = inWarp ? "WARP!" : active ? `GO ${pct}%` : `SLOW ${pct}%`;
     refs.timeFlowEl.title = inWarp
-      ? "Inside a golden Chrono Warp field — slow-mo floor raised to 38%!"
+      ? "Inside a Warp field — slow-mo floor raised to 38%!"
       : "Time crawls at 5% while still, snaps to 100% when moving/dashing/casting";
 
-    refs.muteBtn.textContent = snapshot.muted ? "🔇" : "🔊";
-    refs.muteBtn.setAttribute("aria-pressed", snapshot.muted ? "true" : "false");
+    const nextMuted = snapshot.muted ? "true" : "false";
+    if (refs.muteBtn.dataset.muted !== nextMuted) {
+      refs.muteBtn.dataset.muted = nextMuted;
+      refs.muteBtn.innerHTML = snapshot.muted
+        ? '<svg width="14" height="14" viewBox="0 0 14 14" shape-rendering="crispEdges" aria-hidden="true"><rect x="2" y="5" width="2" height="4" fill="#76708a"/><rect x="4" y="4" width="2" height="6" fill="#76708a"/><rect x="6" y="2" width="2" height="10" fill="#76708a"/><rect x="9" y="5" width="1" height="1" fill="#d63244"/><rect x="10" y="6" width="2" height="2" fill="#d63244"/><rect x="12" y="5" width="1" height="1" fill="#d63244"/><rect x="9" y="8" width="1" height="1" fill="#d63244"/><rect x="12" y="8" width="1" height="1" fill="#d63244"/></svg>'
+        : '<svg width="14" height="14" viewBox="0 0 14 14" shape-rendering="crispEdges" aria-hidden="true"><rect x="2" y="5" width="2" height="4" fill="#e8e0cf"/><rect x="4" y="4" width="2" height="6" fill="#e8e0cf"/><rect x="6" y="2" width="2" height="10" fill="#e8e0cf"/><rect x="9" y="5" width="1" height="4" fill="#4ec5d4"/><rect x="11" y="3" width="1" height="8" fill="#4ec5d4"/></svg>';
+    }
+    refs.muteBtn.setAttribute("aria-pressed", nextMuted);
 
     const fluxInt = Math.floor(p.flux);
     refs.fluxValEl.textContent = String(fluxInt);
@@ -995,7 +998,7 @@ export class UiManager {
     refs.cycleTextEl.textContent =
       p.cycleCooldown > 0.05 ? `${p.cycleCooldown.toFixed(1)}s` : `CYCLE · ${cycleCost}`;
 
-    // Performance telemetry HUD pill (toggleable in Settings)
+    // Performance telemetry HUD pill (toggleable in Options)
     const showPerf = Boolean(snapshot.save.settings.showPerfHud && snapshot.perfText);
     refs.perfEl.classList.toggle("hidden", !showPerf);
     if (showPerf && refs.perfEl.textContent !== snapshot.perfText) {
@@ -1053,7 +1056,7 @@ export class UiManager {
         <span><span class="kbd">${escapeHtml(dashGlyph)}</span> dash</span>
         <span><span class="kbd">${escapeHtml(castGlyph)}</span> cast</span>
         <span><span class="kbd">${escapeHtml(cycleGlyph)}</span> cycle</span>
-        <span><span class="kbd">${escapeHtml(codexGlyph)}</span> codex</span>
+        <span><span class="kbd">${escapeHtml(codexGlyph)}</span> manual</span>
       `;
     }
 
@@ -1077,10 +1080,14 @@ export class UiManager {
         const hpFrac = Math.max(0, Math.min(100, (boss.hp / Math.max(1, boss.maxHp)) * 100));
         const shFrac = Math.min(100, (boss.shield / Math.max(1, boss.maxHp * 0.4)) * 100);
         const statuses: string[] = [];
-        if (boss.statuses.fracture > 0) statuses.push(`<span class="bs-tag frac">FRACTURE</span>`);
+        if (boss.statuses.fracture > 0)
+          statuses.push(`<span class="bs-tag frac">${STATUS_LABEL.fracture}</span>`);
         if (boss.statuses.scorchStacks > 0)
-          statuses.push(`<span class="bs-tag scor">SCORCH ×${boss.statuses.scorchStacks}</span>`);
-        if (boss.statuses.stasis > 0) statuses.push(`<span class="bs-tag stas">STASIS</span>`);
+          statuses.push(
+            `<span class="bs-tag scor">${STATUS_LABEL.scorch} ×${boss.statuses.scorchStacks}</span>`,
+          );
+        if (boss.statuses.stasis > 0)
+          statuses.push(`<span class="bs-tag stas">${STATUS_LABEL.stasis}</span>`);
         refs.bossBarEl.innerHTML = `
           <div class="boss-bar-head">
             <strong class="boss-name">${escapeHtml(boss.name)}</strong>
@@ -1135,7 +1142,7 @@ export class UiManager {
       refs.tutorialBarEl.classList.add("hidden");
     }
 
-    // Relic rack
+    // Gear rack
     const relicSig = run.relics.map((r) => `${r.uid}:${r.rarity}:${r.counter}`).join("|");
     if (relicSig !== this.lastRelicSignature) {
       this.lastRelicSignature = relicSig;
@@ -1234,9 +1241,10 @@ export class UiManager {
               <span class="card-name">${escapeHtml(def.name)}${card.upgraded ? "+" : ""}</span>
               <span class="card-cost tabular">${stats.cost}</span>
             </div>
+            <div class="card-art-frame">${renderCardArtHtml(card.defId, 2)}</div>
             <div class="card-desc">${escapeHtml(desc)}</div>
             <div class="card-foot">
-              <span class="card-elem-tag" style="color:${elem.color}">${elem.symbol} ${elem.label}</span>
+              <span class="card-elem-tag" style="color:${elem.color}">${renderElementIconHtml(def.element, 2)} ${elem.label}</span>
               <span class="card-stat-chip${boosted ? " boosted" : ""}">${escapeHtml(statLabel)}</span>
             </div>
           </button>

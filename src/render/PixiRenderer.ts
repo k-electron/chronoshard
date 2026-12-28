@@ -1,8 +1,20 @@
-import { Application, Container, Graphics, Rectangle, Sprite, Text, Texture } from "pixi.js";
+import {
+  Application,
+  Assets,
+  Container,
+  Graphics,
+  Rectangle,
+  Sprite,
+  type Spritesheet,
+  Text,
+  type Texture,
+  TextureStyle,
+} from "pixi.js";
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
   type ArenaState,
+  type AspectId,
   type CardTargetType,
   type CascadeStep,
   type ElementType,
@@ -23,7 +35,7 @@ import {
   lerpColor,
   parseHexColor,
 } from "./color";
-import { drawEnemyEntity } from "./enemyDraw";
+import { drawEnemyEntity, drawEnemySpriteOverlay } from "./enemyDraw";
 
 export interface VisualOptions {
   screenShake?: number;
@@ -86,6 +98,8 @@ interface Afterimage {
   x: number;
   y: number;
   angle: number;
+  facing: number;
+  tex: Texture | null;
   life: number;
   maxLife: number;
   color: number;
@@ -159,6 +173,41 @@ interface DustMote {
   isAmber: boolean;
 }
 
+interface TitleEmber {
+  originX: number;
+  originY: number;
+  riseHeight: number;
+  speed: number;
+  driftAmp: number;
+  phase: number;
+  size: number;
+  isIce: boolean;
+}
+
+// Locked 26-color pixel palette extras not aliased in PALETTE
+const PIXEL_VOID = 0x1b1824;
+const PIXEL_KILN_ALT = 0x3e2422;
+const PIXEL_VAULT = 0x1a1326;
+const PIXEL_VAULT_ALT = 0x2b1f3d;
+const PIXEL_UI_ALT = 0x322e42;
+const PIXEL_FIRE = 0xe05828;
+
+const TILE_SIZE = 32;
+const ARENA_TILE_COLS = Math.ceil(ARENA_WIDTH / TILE_SIZE);
+const ARENA_TILE_ROWS = Math.ceil(ARENA_HEIGHT / TILE_SIZE);
+
+const DIORAMA_COLS = 9;
+const DIORAMA_ROWS = 2;
+const DIORAMA_TILE_PX = 64;
+const DIORAMA_TORCH_X = 184;
+const MAX_DIORAMA_EMBERS = 28;
+
+const MAX_DECALS = 24;
+const MAX_PILLARS = 24;
+const MAX_PICKUPS = 32;
+const MAX_ENEMIES = 48;
+const MAX_PROJECTILES = 128;
+
 const MAX_PARTICLES = 180;
 const MAX_SHOCKWAVES = 24;
 const MAX_AFTERIMAGES = 16;
@@ -182,7 +231,6 @@ const ARENA_CORNERS: readonly (readonly [number, number])[] = [
 ];
 const LASER_CHEVRON_RADII: readonly number[] = [118, 224];
 const SUMMON_NODE_OFFSETS: readonly number[] = [0.65, -0.65];
-const VENT_GRATE_OFFSETS: readonly number[] = [-0.32, 0, 0.32];
 const PLAYER_WING_COS = Math.cos(2.05);
 const PLAYER_WING_SIN = Math.sin(2.05);
 
@@ -211,27 +259,15 @@ function drawDiamond(g: Graphics, cx: number, cy: number, r: number, angle = 0):
   g.poly(pts, true);
 }
 
-function createRadialGlowTexture(
-  rgb: string,
-  stops: readonly (readonly [number, number])[],
-  size = 256,
-): Texture {
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    const half = size * 0.5;
-    const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
-    for (let i = 0; i < stops.length; i += 1) {
-      const stop = stops[i];
-      if (!stop) continue;
-      grad.addColorStop(stop[0], `rgba(${rgb}, ${stop[1]})`);
-    }
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, size, size);
-  }
-  return Texture.from(canvas);
+function hashTileVariant(col: number, row: number, act: number): number {
+  let h = (col * 374761393 + row * 668265263 + act * 1442695041) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  const roll = ((h ^ (h >>> 16)) >>> 0) % 8;
+  // Bias toward clean stone variant 0 so dungeon floors stay readable behind bullets
+  if (roll < 4) return 0;
+  if (roll < 6) return 1;
+  if (roll === 6) return 2;
+  return 3;
 }
 
 export class PixiRenderer {
@@ -239,23 +275,48 @@ export class PixiRenderer {
   private backend = "none";
   private destroyed = false;
 
+  // Handcrafted 16-bit sprite atlas (nearest-neighbor)
+  private atlasTextures: Record<string, Texture> = {};
+  private hasAtlas = false;
+
   // Container hierarchy
   private bgLayer = new Container();
   private worldRoot = new Container();
   private arenaLayer = new Container();
+  private arenaFloorClip = new Container();
+  private arenaTileLayer = new Container();
+  private decalLayer = new Container();
   private telegraphLayer = new Container();
   private shadowLayer = new Container();
   private entityLayer = new Container();
+  private pillarSpriteLayer = new Container();
+  private pickupSpriteLayer = new Container();
+  private enemySpriteLayer = new Container();
+  private projSpriteLayer = new Container();
   private vfxLayer = new Container();
+  private afterimageSpriteLayer = new Container();
   private floatingTextLayer = new Container();
   private hudOverlayLayer = new Container();
+
+  // Living pixel title diorama container & nodes
+  private titleDioramaLayer = new Container();
+  private titleDioramaGfx = new Graphics();
+  private titleTileLayer = new Container();
+  private titleLightGfx = new Graphics();
+  private titlePropLayer = new Container();
+  private titleEmberGfx = new Graphics();
+  private titleTileSprites: Sprite[] = [];
+  private titleTorchLeft: Sprite | null = null;
+  private titleTorchRight: Sprite | null = null;
+  private titlePilotSprite: Sprite | null = null;
 
   // Reusable Graphics nodes
   private bgGfx = new Graphics();
   private arenaStaticGfx = new Graphics();
+  private arenaTileMask = new Graphics();
+  private arenaFloorInlayGfx = new Graphics();
+  private arenaBorderGfx = new Graphics();
   private arenaAnimGfx = new Graphics();
-  private arenaCornerMask = new Graphics();
-  private arenaCornerGlowLayer = new Container();
   private telegraphGfx = new Graphics();
   private shadowGfx = new Graphics();
   private pillarGfx = new Graphics();
@@ -263,27 +324,29 @@ export class PixiRenderer {
   private enemyGfx = new Graphics();
   private enemyHpGfx = new Graphics();
   private playerGfx = new Graphics();
+  private playerOverGfx = new Graphics();
   private projGfx = new Graphics();
   private vfxGfx = new Graphics();
   private overlayGfx = new Graphics();
   private reticleGfx = new Graphics();
 
-  // Smooth cached radial gradient textures & sprites (destroyed cleanly on teardown)
-  private glowTexSlate: Texture | null = null;
-  private glowTexCyan: Texture | null = null;
-  private glowTexAmber: Texture | null = null;
-  private glowTexViolet: Texture | null = null;
-  private bgGlowCenter: Sprite | null = null;
-  private bgGlowCyan: Sprite | null = null;
-  private bgGlowAmber: Sprite | null = null;
-  private titleHaloCyan: Sprite | null = null;
-  private titleHaloAmber: Sprite | null = null;
-  private cornerSprites: Sprite[] = [];
+  // Pooled nearest-neighbor sprites (ZERO per-frame allocations)
+  private arenaTileSprites: Sprite[] = [];
+  private decalSprites: Sprite[] = [];
+  private decalCursor = 0;
+  private pillarSprites: Sprite[] = [];
+  private pickupSprites: Sprite[] = [];
+  private enemySprites: Sprite[] = [];
+  private projSprites: Sprite[] = [];
+  private playerSprite: Sprite | null = null;
+  private lastPlayerFacing = 1;
 
   // Cached static arena state
   private arenaStaticAct = -1;
   private arenaStaticIsTutorial = false;
   private arenaStaticBuilt = false;
+  private lastArenaRef: ArenaState | null = null;
+  private lastArenaElapsed = -1;
 
   // Accessibility & Visual options
   private screenShakeStrength = 1;
@@ -321,12 +384,14 @@ export class PixiRenderer {
   private particles: Particle[] = [];
   private shockwaves: Shockwave[] = [];
   private afterimages: Afterimage[] = [];
+  private afterimageSprites: Sprite[] = [];
   private arcs: LightningArc[] = [];
   private streaks: SpeedStreak[] = [];
   private floatingTexts: FloatingTextItem[] = [];
   private calloutQueue: QueuedCallout[] = [];
   private ambientShards: AmbientShard[] = [];
   private dustMotes: DustMote[] = [];
+  private titleEmbers: TitleEmber[] = [];
 
   private rngState = 0x51a7c3d1;
 
@@ -410,6 +475,8 @@ export class PixiRenderer {
         x: 0,
         y: 0,
         angle: 0,
+        facing: 1,
+        tex: null,
         life: 0,
         maxLife: 0.28,
         color: PALETTE.cyanBright,
@@ -439,42 +506,89 @@ export class PixiRenderer {
         color: PALETTE.amberBright,
       });
     }
-    for (let i = 0; i < 28; i += 1) {
+    for (let i = 0; i < 24; i += 1) {
       const isAmber = i % 3 === 0;
       this.ambientShards.push({
         xNorm: this.nextRand(),
         yNorm: this.nextRand(),
-        size: 6 + this.nextRand() * 20,
-        speedX: (this.nextRand() - 0.5) * 0.018,
-        speedY: -0.008 - this.nextRand() * 0.014,
-        angle: this.nextRand() * Math.PI * 2,
-        spin: (this.nextRand() - 0.5) * 0.6,
+        size: 4 + Math.floor(this.nextRand() * 4) * 2,
+        speedX: (this.nextRand() - 0.5) * 0.012,
+        speedY: -0.006 - this.nextRand() * 0.01,
+        angle: 0,
+        spin: 0,
         depth: 0.35 + this.nextRand() * 0.65,
-        color: isAmber
-          ? PALETTE.amberCore
-          : i % 2 === 0
-            ? PALETTE.cyanCore
-            : PALETTE.borderGlowCyan,
-        alpha: 0.08 + this.nextRand() * 0.14,
+        color: isAmber ? PALETTE.amberDeep : i % 2 === 0 ? PALETTE.cyanDeep : PALETTE.borderOuter,
+        alpha: 0.16 + this.nextRand() * 0.14,
       });
     }
-    for (let i = 0; i < 42; i += 1) {
+    for (let i = 0; i < 36; i += 1) {
       this.dustMotes.push({
         xNorm: this.nextRand(),
         yNorm: this.nextRand(),
-        vx: (this.nextRand() - 0.5) * 0.015,
-        vy: -0.005 - this.nextRand() * 0.016,
-        radius: 1 + this.nextRand() * 2.2,
+        vx: (this.nextRand() - 0.5) * 0.012,
+        vy: -0.005 - this.nextRand() * 0.014,
+        radius: i % 3 === 0 ? 4 : 2,
         phase: this.nextRand() * Math.PI * 2,
         isAmber: i % 4 === 0,
       });
     }
+    // Preallocate deterministic rising campfire & chrono embers for title diorama
+    for (let i = 0; i < MAX_DIORAMA_EMBERS; i += 1) {
+      const bucket = i % 5;
+      const isIce = bucket === 4;
+      const side = bucket < 2 ? -1 : bucket < 4 ? 1 : 0;
+      const originX =
+        side === 0
+          ? (this.nextRand() - 0.5) * 86
+          : side * DIORAMA_TORCH_X + (this.nextRand() - 0.5) * 24;
+      this.titleEmbers.push({
+        originX,
+        originY: isIce ? -6 : -34,
+        riseHeight: isIce ? 96 + this.nextRand() * 54 : 118 + this.nextRand() * 76,
+        speed: 0.24 + this.nextRand() * 0.28,
+        driftAmp: 5 + this.nextRand() * 10,
+        phase: this.nextRand(),
+        size: i % 4 === 0 ? 6 : i % 2 === 0 ? 4 : 2,
+        isIce,
+      });
+    }
+  }
+
+  private getAtlasTex(key: string): Texture | null {
+    return this.atlasTextures[key] ?? null;
+  }
+
+  private clearDecals(): void {
+    this.decalCursor = 0;
+    for (let i = 0; i < this.decalSprites.length; i += 1) {
+      const sp = this.decalSprites[i];
+      if (sp) sp.visible = false;
+    }
+  }
+
+  private stampDecal(x: number, y: number, scale = 2): void {
+    if (!this.hasAtlas || this.decalSprites.length === 0) return;
+    const key = this.nextRand() < 0.5 ? "decal_scorch_0" : "decal_scorch_1";
+    const tex = this.getAtlasTex(key);
+    if (!tex) return;
+    const sp = this.decalSprites[this.decalCursor];
+    this.decalCursor = (this.decalCursor + 1) % this.decalSprites.length;
+    if (!sp) return;
+    sp.texture = tex;
+    sp.position.set(Math.round(x), Math.round(y));
+    sp.scale.set(scale);
+    sp.rotation = (Math.floor(this.nextRand() * 4) * Math.PI) / 2;
+    sp.alpha = 0.72;
+    sp.visible = true;
   }
 
   async init(container: HTMLElement): Promise<{ backend: string }> {
+    TextureStyle.defaultOptions.scaleMode = "nearest";
+
     const resolution = Math.min(window.devicePixelRatio || 1, 2);
     const commonOpts = {
-      antialias: true,
+      antialias: false,
+      roundPixels: true,
       autoDensity: true,
       resolution,
       resizeTo: container,
@@ -498,10 +612,32 @@ export class PixiRenderer {
     this.backend = app.renderer.name;
     this.destroyed = false;
 
+    // Load handcrafted 16-bit sprite atlas (nearest-neighbor); degrade gracefully if unavailable
+    this.atlasTextures = {};
+    this.hasAtlas = false;
+    try {
+      const sheet = await Assets.load<Spritesheet>("/assets/sprites.json");
+      if (sheet?.textures) {
+        const keys = Object.keys(sheet.textures);
+        for (let i = 0; i < keys.length; i += 1) {
+          const key = keys[i];
+          if (!key) continue;
+          const tex = sheet.textures[key];
+          if (!tex) continue;
+          tex.source.scaleMode = "nearest";
+          this.atlasTextures[key] = tex;
+        }
+        this.hasAtlas = keys.length > 0;
+      }
+    } catch {
+      this.hasAtlas = false;
+    }
+
     const canvas = app.canvas;
     canvas.style.display = "block";
     canvas.style.width = "100%";
     canvas.style.height = "100%";
+    canvas.style.imageRendering = "pixelated";
     container.appendChild(canvas);
 
     this.buildDisplayList(app);
@@ -510,106 +646,137 @@ export class PixiRenderer {
     return { backend: this.backend };
   }
 
+  private createPoolSprite(parent: Container): Sprite {
+    const sp = new Sprite();
+    sp.anchor.set(0.5);
+    sp.visible = false;
+    parent.addChild(sp);
+    return sp;
+  }
+
   private buildDisplayList(app: Application): void {
-    // Build smooth offscreen Canvas2D radial-gradient textures once (zero banding!)
-    const glowStops: readonly (readonly [number, number])[] = [
-      [0, 0.22],
-      [0.35, 0.1],
-      [0.7, 0.03],
-      [1, 0],
-    ];
-    this.glowTexSlate = createRadialGlowTexture(
-      "13, 21, 38",
-      [
-        [0, 0.9],
-        [0.5, 0.52],
-        [0.82, 0.16],
-        [1, 0],
-      ],
-      256,
+    // Living pixel campfire/workshop title diorama inside bgLayer
+    this.titleDioramaLayer.visible = false;
+    this.titleTileSprites = [];
+    for (let row = 0; row < DIORAMA_ROWS; row += 1) {
+      for (let col = 0; col < DIORAMA_COLS; col += 1) {
+        const sp = new Sprite();
+        sp.anchor.set(0.5);
+        const variant = hashTileVariant(col + 3, row + 7, 1);
+        const tileTex = this.getAtlasTex(`tile_act1_${variant}`);
+        if (tileTex) {
+          sp.texture = tileTex;
+          sp.visible = true;
+        } else {
+          sp.visible = false;
+        }
+        sp.scale.set(2);
+        const tx = Math.round((col - (DIORAMA_COLS - 1) * 0.5) * DIORAMA_TILE_PX);
+        const ty = Math.round((row - (DIORAMA_ROWS - 1) * 0.5) * DIORAMA_TILE_PX);
+        sp.position.set(tx, ty);
+        this.titleTileLayer.addChild(sp);
+        this.titleTileSprites.push(sp);
+      }
+    }
+    this.titleTorchLeft = this.createPoolSprite(this.titlePropLayer);
+    this.titleTorchRight = this.createPoolSprite(this.titlePropLayer);
+    this.titlePilotSprite = this.createPoolSprite(this.titlePropLayer);
+    this.titleDioramaLayer.addChild(
+      this.titleDioramaGfx,
+      this.titleTileLayer,
+      this.titleLightGfx,
+      this.titlePropLayer,
+      this.titleEmberGfx,
     );
-    this.glowTexCyan = createRadialGlowTexture("34, 211, 238", glowStops, 256);
-    this.glowTexAmber = createRadialGlowTexture("245, 158, 11", glowStops, 256);
-    this.glowTexViolet = createRadialGlowTexture("168, 85, 247", glowStops, 256);
+    this.bgLayer.addChild(this.bgGfx, this.titleDioramaLayer);
 
-    const makeGlowSprite = (tex: Texture): Sprite => {
-      const s = new Sprite(tex);
-      s.anchor.set(0.5);
-      return s;
-    };
+    // Arena floor clipping mask (keeps 32x32 tiles & scorch decals strictly inside the slab)
+    this.arenaTileMask.clear();
+    this.arenaTileMask.rect(0, 0, ARENA_WIDTH, ARENA_HEIGHT).fill({ color: 0xffffff });
+    this.arenaFloorClip.mask = this.arenaTileMask;
 
-    this.bgGlowCenter = makeGlowSprite(this.glowTexSlate);
-    this.bgGlowCyan = makeGlowSprite(this.glowTexCyan);
-    this.bgGlowAmber = makeGlowSprite(this.glowTexAmber);
-    this.titleHaloCyan = makeGlowSprite(this.glowTexCyan);
-    this.titleHaloAmber = makeGlowSprite(this.glowTexAmber);
-    this.titleHaloCyan.visible = false;
-    this.titleHaloAmber.visible = false;
-
-    this.bgLayer.addChild(
-      this.bgGlowCenter,
-      this.bgGlowCyan,
-      this.bgGlowAmber,
-      this.titleHaloCyan,
-      this.titleHaloAmber,
-      this.bgGfx,
-    );
-
-    // Arena corner radial glow sprites clipped cleanly to the obsidian glass slab
-    this.arenaCornerMask.clear();
-    this.arenaCornerMask.roundRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT, 12).fill({ color: 0xffffff });
-    this.arenaCornerGlowLayer.mask = this.arenaCornerMask;
-
-    this.cornerSprites = [
-      makeGlowSprite(this.glowTexCyan),
-      makeGlowSprite(this.glowTexAmber),
-      makeGlowSprite(this.glowTexAmber),
-      makeGlowSprite(this.glowTexCyan),
-    ];
-    const corners: readonly (readonly [number, number])[] = [
-      [0, 0],
-      [ARENA_WIDTH, 0],
-      [0, ARENA_HEIGHT],
-      [ARENA_WIDTH, ARENA_HEIGHT],
-    ];
-    for (let i = 0; i < this.cornerSprites.length; i += 1) {
-      const sp = this.cornerSprites[i];
-      const pt = corners[i];
-      if (!sp || !pt) continue;
-      sp.position.set(pt[0], pt[1]);
-      sp.width = 520;
-      sp.height = 520;
-      sp.alpha = 0.34;
-      this.arenaCornerGlowLayer.addChild(sp);
+    // Preallocate 35x22 dungeon floor tile sprites (swapped in-place per Act)
+    this.arenaTileSprites = [];
+    for (let row = 0; row < ARENA_TILE_ROWS; row += 1) {
+      for (let col = 0; col < ARENA_TILE_COLS; col += 1) {
+        const sp = new Sprite();
+        sp.anchor.set(0.5);
+        sp.position.set(col * TILE_SIZE + TILE_SIZE * 0.5, row * TILE_SIZE + TILE_SIZE * 0.5);
+        sp.visible = false;
+        this.arenaTileLayer.addChild(sp);
+        this.arenaTileSprites.push(sp);
+      }
     }
 
+    // Persistent scorch decal ring buffer (above floor tiles, below entities)
+    this.decalSprites = [];
+    for (let i = 0; i < MAX_DECALS; i += 1) {
+      this.decalSprites.push(this.createPoolSprite(this.decalLayer));
+    }
+
+    this.arenaFloorClip.addChild(this.arenaTileLayer, this.arenaFloorInlayGfx, this.decalLayer);
     this.arenaLayer.addChild(
       this.arenaStaticGfx,
-      this.arenaCornerMask,
-      this.arenaCornerGlowLayer,
+      this.arenaTileMask,
+      this.arenaFloorClip,
+      this.arenaBorderGfx,
       this.arenaAnimGfx,
     );
+
     this.telegraphLayer.addChild(this.telegraphGfx);
     this.shadowLayer.addChild(this.shadowGfx);
+
+    // Pooled nearest-neighbor entity sprite layers
+    this.pillarSprites = [];
+    for (let i = 0; i < MAX_PILLARS; i += 1) {
+      this.pillarSprites.push(this.createPoolSprite(this.pillarSpriteLayer));
+    }
+    this.pickupSprites = [];
+    for (let i = 0; i < MAX_PICKUPS; i += 1) {
+      this.pickupSprites.push(this.createPoolSprite(this.pickupSpriteLayer));
+    }
+    this.enemySprites = [];
+    for (let i = 0; i < MAX_ENEMIES; i += 1) {
+      this.enemySprites.push(this.createPoolSprite(this.enemySpriteLayer));
+    }
+    this.projSprites = [];
+    for (let i = 0; i < MAX_PROJECTILES; i += 1) {
+      this.projSprites.push(this.createPoolSprite(this.projSpriteLayer));
+    }
+    this.playerSprite = new Sprite();
+    this.playerSprite.anchor.set(0.5);
+    this.playerSprite.visible = false;
+
     this.entityLayer.addChild(
+      this.pillarSpriteLayer,
       this.pillarGfx,
+      this.pickupSpriteLayer,
       this.pickupGfx,
+      this.enemySpriteLayer,
       this.enemyGfx,
       this.enemyHpGfx,
       this.playerGfx,
+      this.playerSprite,
+      this.playerOverGfx,
       this.projGfx,
+      this.projSpriteLayer,
     );
-    this.vfxLayer.addChild(this.vfxGfx);
 
-    // Build floating text pool lazily here once app exists
+    this.afterimageSprites = [];
+    for (let i = 0; i < MAX_AFTERIMAGES; i += 1) {
+      this.afterimageSprites.push(this.createPoolSprite(this.afterimageSpriteLayer));
+    }
+    this.vfxLayer.addChild(this.afterimageSpriteLayer, this.vfxGfx);
+
+    // Build floating damage text pool using crisp pixel font Silkscreen
     this.floatingTexts = [];
     for (let i = 0; i < MAX_FLOATING_TEXTS; i += 1) {
       const node = new Text({
         text: "",
         style: {
-          fontFamily: "'Space Grotesk', 'JetBrains Mono', system-ui, sans-serif",
-          fontSize: 18,
-          fontWeight: "700",
+          fontFamily: "'Silkscreen', ui-monospace, monospace",
+          fontSize: 16,
+          fontWeight: "400",
           fill: PALETTE.white,
           stroke: { color: PALETTE.obsidianDeep, width: 3.5, join: "round" },
         },
@@ -819,11 +986,19 @@ export class PixiRenderer {
           } else if (ev.isElite) {
             this.triggerFlash(PALETTE.gold, 0.12);
           }
+          this.stampDecal(ev.x, ev.y, ev.isBoss ? 3.2 : ev.isElite ? 2.4 : 2);
           break;
         }
 
         case "dash": {
-          this.spawnAfterimage(ev.x, ev.y, Math.atan2(ev.dirY, ev.dirX), PALETTE.cyanBright);
+          this.spawnAfterimage(
+            ev.x,
+            ev.y,
+            Math.atan2(ev.dirY, ev.dirX),
+            PALETTE.cyanBright,
+            this.lastPlayerFacing,
+            this.playerSprite?.texture ?? null,
+          );
           this.spawnParticleBurst(ev.x, ev.y, 10, PALETTE.cyanBright, 160, "spark");
           this.addTrauma(0.12);
           this.playerScaleX = 1.32;
@@ -885,6 +1060,7 @@ export class PixiRenderer {
           this.addTrauma(ev.reaction === "meltdown" ? 0.56 : 0.42);
           this.triggerFlash(col, 0.14);
           this.aberrationPulse = Math.max(this.aberrationPulse, 0.62);
+          this.stampDecal(ev.x, ev.y, ev.reaction === "meltdown" ? 2.8 : 2.2);
           break;
         }
 
@@ -1073,6 +1249,7 @@ export class PixiRenderer {
             this.spawnFloatingText(ev.x, ev.y - 22, "SHATTERED", PALETTE.cyanBright, 18, 0.78, -48);
             this.addTrauma(0.22);
           }
+          this.stampDecal(ev.x, ev.y, ev.kind === "heat_vent" ? 2.6 : 1.8);
           break;
         }
 
@@ -1161,7 +1338,11 @@ export class PixiRenderer {
   public clearVfx(): void {
     for (const p of this.particles) p.active = false;
     for (const sw of this.shockwaves) sw.active = false;
-    for (const a of this.afterimages) a.active = false;
+    for (const a of this.afterimages) {
+      a.active = false;
+      a.tex = null;
+    }
+    for (const sp of this.afterimageSprites) sp.visible = false;
     for (const arc of this.arcs) arc.active = false;
     for (const st of this.streaks) st.active = false;
     for (const ft of this.floatingTexts) {
@@ -1169,6 +1350,7 @@ export class PixiRenderer {
       ft.life = 0;
       ft.node.visible = false;
     }
+    this.clearDecals();
     this.calloutQueue.length = 0;
     this.trauma = 0;
     this.flashAlpha = 0;
@@ -1211,7 +1393,7 @@ export class PixiRenderer {
       p.y = y;
       p.vx = Math.cos(a) * mag;
       p.vy = Math.sin(a) * mag;
-      p.size = 2.6 + this.nextRand() * 4.2;
+      p.size = 3 + this.nextRand() * 5;
       p.maxLife = 0.24 + this.nextRand() * 0.34;
       p.life = p.maxLife;
       p.color = color;
@@ -1251,7 +1433,14 @@ export class PixiRenderer {
     }
   }
 
-  private spawnAfterimage(x: number, y: number, angle: number, color: number): void {
+  private spawnAfterimage(
+    x: number,
+    y: number,
+    angle: number,
+    color: number,
+    facing = 1,
+    tex: Texture | null = null,
+  ): void {
     for (let i = 0; i < this.afterimages.length; i += 1) {
       const a = this.afterimages[i];
       if (!a || a.active) continue;
@@ -1259,6 +1448,8 @@ export class PixiRenderer {
       a.x = x;
       a.y = y;
       a.angle = angle;
+      a.facing = facing;
+      a.tex = tex;
       a.life = 0.28;
       a.maxLife = 0.28;
       a.color = color;
@@ -1312,17 +1503,17 @@ export class PixiRenderer {
       const ft = this.floatingTexts[i];
       if (!ft || ft.active) continue;
       ft.active = true;
-      ft.x = x;
-      ft.y = y;
+      ft.x = Math.round(x);
+      ft.y = Math.round(y);
       ft.vy = vy;
       ft.life = maxLife;
       ft.maxLife = maxLife;
-      ft.baseScale = fontSize / 18;
+      ft.baseScale = fontSize / 16;
       ft.node.text = text;
       ft.node.style.fill = color;
       ft.node.alpha = 1;
-      ft.node.position.set(x, y);
-      ft.node.scale.set(ft.baseScale * 1.3);
+      ft.node.position.set(ft.x, ft.y);
+      ft.node.scale.set(ft.baseScale * 1.25);
       ft.node.visible = true;
       return;
     }
@@ -1336,6 +1527,7 @@ export class PixiRenderer {
     selectedSlot: number | null,
     ambientTime: number,
     previewCard: PreviewCardSpec | null = null,
+    aspect: AspectId = "chronomancer",
   ): void {
     if (this.destroyed || !this.app) return;
 
@@ -1376,7 +1568,7 @@ export class PixiRenderer {
     const targetScale = arena ? arena.timeScale : TIME_SCALE_SLOW;
     this.smoothTimeScale = expSmooth(this.smoothTimeScale, targetScale, 11, dt);
 
-    // Always draw lush atmospheric obsidian & prism backdrop
+    // Draw crisp dark void pixel backdrop behind arena or diorama
     this.drawBackdrop(ambientTime, dt, arena === null);
 
     if (!arena) {
@@ -1384,16 +1576,30 @@ export class PixiRenderer {
       if (this.worldRoot.filters !== null) {
         this.worldRoot.filters = null;
       }
+      if (this.lastArenaRef !== null) {
+        this.clearDecals();
+        this.lastArenaRef = null;
+        this.lastArenaElapsed = -1;
+      }
       this.postFxActive = false;
       this.worldRoot.visible = false;
       this.reticleGfx.clear();
-      this.drawTitlePrismPreview(ambientTime);
+      this.drawTitlePrismPreview(ambientTime, aspect);
       this.drawOverlay(dt, ambientTime, false, null, 0, 0, null);
       this.app.render();
       return;
     }
 
+    // Immediately hide title diorama when entering combat
+    this.titleDioramaLayer.visible = false;
     this.worldRoot.visible = true;
+
+    // Clear persistent scorch decals when starting a fresh room/reset
+    if (arena !== this.lastArenaRef || arena.realElapsed < this.lastArenaElapsed) {
+      this.clearDecals();
+    }
+    this.lastArenaRef = arena;
+    this.lastArenaElapsed = arena.realElapsed;
 
     const shouldUsePostFx = this.postProcessingEnabled && this.postFilter !== null;
     if (shouldUsePostFx && this.postFilter) {
@@ -1418,14 +1624,17 @@ export class PixiRenderer {
 
     // Apply fit transform + trauma shake offset to worldRoot ONLY (never mutating entities or reticle!)
     const shake = this.trauma * this.trauma * this.screenShakeStrength;
-    const shakeX = shake * 12 * Math.sin(this.shakeClock * 1.7);
-    const shakeY = shake * 9 * Math.sin(this.shakeClock * 2.3);
-    const shakeRot = shake * 0.012 * Math.sin(this.shakeClock * 1.1);
-    this.worldRoot.position.set(this.fitOffsetX + shakeX, this.fitOffsetY + shakeY);
+    const shakeX = Math.round(shake * 12 * Math.sin(this.shakeClock * 1.7));
+    const shakeY = Math.round(shake * 9 * Math.sin(this.shakeClock * 2.3));
+    const shakeRot = shake * 0.01 * Math.sin(this.shakeClock * 1.1);
+    this.worldRoot.position.set(
+      Math.round(this.fitOffsetX) + shakeX,
+      Math.round(this.fitOffsetY) + shakeY,
+    );
     this.worldRoot.scale.set(this.fitScale);
     this.worldRoot.rotation = shakeRot;
 
-    // Build/refresh cached static obsidian arena slab if act or tutorial mode changed
+    // Build/refresh cached static tiled pixel arena if act or tutorial mode changed
     const isTut = Boolean(arena.isTutorial);
     if (
       !this.arenaStaticBuilt ||
@@ -1444,13 +1653,13 @@ export class PixiRenderer {
     this.drawPillars(arena.pillars, ambientTime);
     this.drawPickups(arena.pickups, ambientTime);
     this.drawEnemies(arena, ambientTime);
-    this.drawPlayer(arena, dt, aimWorldX, aimWorldY, selectedSlot, ambientTime);
+    this.drawPlayer(arena, dt, aimWorldX, aimWorldY, selectedSlot, ambientTime, aspect);
     this.drawProjectiles(arena.projectiles);
     this.updateAndDrawVfx(dt, arena.timeScale);
     this.updateCalloutQueue(dt);
     this.updateFloatingTexts(dt);
 
-    // Screen-space reactive vignette, suspended dust motes, speed streaks, crisp reticle
+    // Screen-space reactive vignette, pixel dust motes, speed streaks, crisp pixel reticle
     this.drawOverlay(dt, ambientTime, true, arena, aimWorldX, aimWorldY, selectedSlot);
 
     this.app.render();
@@ -1459,296 +1668,471 @@ export class PixiRenderer {
   private drawBackdrop(time: number, dt: number, isTitle: boolean): void {
     const g = this.bgGfx;
     g.clear();
-    const w = this.viewWidth;
-    const h = this.viewHeight;
+    const w = Math.round(this.viewWidth);
+    const h = Math.round(this.viewHeight);
 
-    // Solid base cleared cleanly by app backgroundColor; position smooth radial-gradient sprites
-    const cx = w * 0.5 + this.parallaxX * 26;
-    const cy = h * 0.48 + this.parallaxY * 18;
-    const maxDim = Math.max(w, h);
+    // Subtle deep Void recessed base panel behind the arena/diorama
+    g.rect(0, 0, w, h).fill({ color: PIXEL_VOID, alpha: isTitle ? 0.92 : 0.72 });
 
-    if (this.bgGlowCenter) {
-      this.bgGlowCenter.position.set(cx, cy);
-      this.bgGlowCenter.width = maxDim * 1.55;
-      this.bgGlowCenter.height = maxDim * 1.35;
-      this.bgGlowCenter.alpha = 0.92;
-    }
-    if (this.bgGlowCyan) {
-      this.bgGlowCyan.position.set(cx - maxDim * 0.25, cy - maxDim * 0.16);
-      this.bgGlowCyan.width = maxDim * 1.05;
-      this.bgGlowCyan.height = maxDim * 1.05;
-      this.bgGlowCyan.alpha = isTitle ? 0.95 : 0.65;
-    }
-    if (this.bgGlowAmber) {
-      this.bgGlowAmber.position.set(cx + maxDim * 0.27, cy + maxDim * 0.22);
-      this.bgGlowAmber.width = maxDim * 1.0;
-      this.bgGlowAmber.height = maxDim * 1.0;
-      this.bgGlowAmber.alpha = isTitle ? 0.85 : 0.58;
-    }
-    if (!isTitle) {
-      if (this.titleHaloCyan) this.titleHaloCyan.visible = false;
-      if (this.titleHaloAmber) this.titleHaloAmber.visible = false;
-    }
-
-    // Subtle full-viewport perspective grid lines behind arena
-    const spacing = 74;
-    const ox = (((this.parallaxX * -18) % spacing) + spacing) % spacing;
-    const oy = (((this.parallaxY * -14) % spacing) + spacing) % spacing;
+    // Subtle dungeon stone grid lines with gentle pointer parallax
+    const spacing = 64;
+    const ox = ((Math.round(this.parallaxX * -12) % spacing) + spacing) % spacing;
+    const oy = ((Math.round(this.parallaxY * -10) % spacing) + spacing) % spacing;
     for (let x = ox - spacing; x <= w + spacing; x += spacing) {
-      g.moveTo(x, 0)
-        .lineTo(x, h)
-        .stroke({ color: PALETTE.borderOuter, width: 1, alpha: isTitle ? 0.2 : 0.14 });
+      g.rect(x, 0, 1, h).fill({ color: PALETTE.obsidianLight, alpha: isTitle ? 0.24 : 0.16 });
     }
     for (let y = oy - spacing; y <= h + spacing; y += spacing) {
-      g.moveTo(0, y)
-        .lineTo(w, y)
-        .stroke({ color: PALETTE.borderOuter, width: 1, alpha: isTitle ? 0.2 : 0.14 });
+      g.rect(0, y, w, 1).fill({ color: PALETTE.obsidianLight, alpha: isTitle ? 0.24 : 0.16 });
     }
 
-    // Drifting ambient crystalline shards
+    if (isTitle) {
+      // Dark Ink vignette bands framing the workshop diorama floor
+      g.rect(0, 0, w, Math.round(h * 0.18)).fill({ color: PALETTE.obsidianDeep, alpha: 0.72 });
+      g.rect(0, Math.round(h * 0.78), w, Math.round(h * 0.24)).fill({
+        color: PALETTE.obsidianDeep,
+        alpha: 0.65,
+      });
+    }
+
+    // Drifting chunky pixel ambient motes/shards (axis-aligned squares only)
     const speedMult = isTitle ? 1.0 : lerp(0.18, 1.0, this.smoothTimeScale);
     for (let i = 0; i < this.ambientShards.length; i += 1) {
       const s = this.ambientShards[i];
       if (!s) continue;
       s.xNorm = (s.xNorm + s.speedX * dt * speedMult + 1) % 1;
       s.yNorm = (s.yNorm + s.speedY * dt * speedMult + 1) % 1;
-      s.angle += s.spin * dt * speedMult;
 
-      const sx = s.xNorm * w - this.parallaxX * 38 * s.depth;
-      const sy = s.yNorm * h - this.parallaxY * 26 * s.depth;
-      const pulse = 0.78 + 0.22 * Math.sin(time * 1.4 + i);
-      drawDiamond(g, sx, sy, s.size * pulse, s.angle);
-      g.fill({ color: s.color, alpha: s.alpha * (isTitle ? 1.55 : 0.55) }).stroke({
+      const sx = Math.round(s.xNorm * w - this.parallaxX * 20 * s.depth);
+      const sy = Math.round(s.yNorm * h - this.parallaxY * 14 * s.depth);
+      const sz = Math.max(2, Math.round(s.size));
+      const blink = Math.floor(time * 2 + i) % 2 === 0 ? 1 : 0.7;
+      g.rect(sx, sy, sz, sz).fill({
         color: s.color,
-        width: isTitle ? 1.3 : 1,
-        alpha: s.alpha * (isTitle ? 1.95 : 1.3),
+        alpha: s.alpha * blink * (isTitle ? 1.35 : 0.85),
       });
+      if (sz >= 6) {
+        g.rect(sx, sy, 2, 2).fill({
+          color: PALETTE.violetBright,
+          alpha: s.alpha * blink * 0.45,
+        });
+      }
     }
   }
 
-  private drawTitlePrismPreview(time: number): void {
-    const g = this.bgGfx;
-    const cx = this.viewWidth * 0.5 + this.parallaxX * 14;
-    const cy = this.viewHeight * 0.5 + this.parallaxY * 10;
-    const r = Math.min(this.viewWidth, this.viewHeight) * 0.31;
+  private drawTitlePrismPreview(time: number, aspect: AspectId): void {
+    this.titleDioramaLayer.visible = true;
 
-    // Smooth radial prism halo blooms behind the center chronoshard
-    if (this.titleHaloCyan) {
-      this.titleHaloCyan.visible = true;
-      this.titleHaloCyan.position.set(cx, cy);
-      this.titleHaloCyan.width = r * 2.9;
-      this.titleHaloCyan.height = r * 2.9;
-      this.titleHaloCyan.alpha = 0.65;
-    }
-    if (this.titleHaloAmber) {
-      this.titleHaloAmber.visible = true;
-      this.titleHaloAmber.position.set(cx, cy);
-      this.titleHaloAmber.width = r * 2.0;
-      this.titleHaloAmber.height = r * 2.0;
-      this.titleHaloAmber.alpha = 0.55;
-    }
+    const w = this.viewWidth;
+    const h = this.viewHeight;
+    const isWide = w >= 900;
+    const scale = isWide ? Math.min(1, (w * 0.52) / 590, h / 460) : Math.min(1, w / 700, h / 460);
+    const cx = Math.round((isWide ? w * 0.69 : w * 0.5) + this.parallaxX * 6);
+    const cy = Math.round(h * 0.58 + this.parallaxY * 4);
+    this.titleDioramaLayer.position.set(cx, cy);
+    this.titleDioramaLayer.scale.set(scale);
 
-    // Outer slow rotating prism arcs / hex rings
-    g.poly(drawHex(cx, cy, r * 1.32, time * 0.08), true).stroke({
-      color: PALETTE.cyanBright,
-      width: 2.0,
-      alpha: 0.42,
+    const halfW = DIORAMA_COLS * DIORAMA_TILE_PX * 0.5;
+    const halfH = DIORAMA_ROWS * DIORAMA_TILE_PX * 0.5;
+
+    // 1. Wide stone dais frame, beveled cliff edge, brass rivets, and fallback floor tiles
+    const dg = this.titleDioramaGfx;
+    dg.clear();
+
+    // Crisp Ink hard drop shadow slab
+    dg.rect(-halfW - 4, halfH + 8, halfW * 2 + 16, 26).fill({
+      color: PALETTE.obsidianDeep,
+      alpha: 0.75,
     });
-    g.poly(drawHex(cx, cy, r * 1.08, -time * 0.12), true).stroke({
-      color: PALETTE.amberBright,
-      width: 1.7,
-      alpha: 0.36,
+    // Outer ink frame backing
+    dg.rect(-halfW - 6, -halfH - 6, halfW * 2 + 12, halfH * 2 + 32).fill({
+      color: PALETTE.obsidianDeep,
     });
-    g.circle(cx, cy, r * 0.92).stroke({ color: PALETTE.borderGlowCyan, width: 1.2, alpha: 0.28 });
+    // Upper dark-stone trim lip
+    dg.rect(-halfW - 4, -halfH - 4, halfW * 2 + 8, halfH * 2 + 6).fill({
+      color: PALETTE.obsidianSurface,
+    });
+    dg.rect(-halfW - 4, -halfH - 4, halfW * 2 + 8, 3).fill({ color: PALETTE.borderOuter });
 
-    // Subtle segmented orbital arcs
-    for (let i = 0; i < 4; i += 1) {
-      const a0 = time * 0.16 + (i * Math.PI) / 2;
-      g.arc(cx, cy, r * 1.2, a0, a0 + 0.62).stroke({
-        color: i % 2 === 0 ? PALETTE.cyanBright : PALETTE.amberBright,
-        width: 2.2,
-        alpha: 0.38,
+    // Side beveled stone cheeks
+    dg.rect(-halfW - 4, -halfH, 4, halfH * 2 + 24).fill({ color: PIXEL_UI_ALT });
+    dg.rect(halfW, -halfH, 4, halfH * 2 + 24).fill({ color: PALETTE.obsidianDeep });
+
+    // Fallback stone tiles when atlas is unavailable
+    if (!this.hasAtlas) {
+      for (let row = 0; row < DIORAMA_ROWS; row += 1) {
+        for (let col = 0; col < DIORAMA_COLS; col += 1) {
+          const tx = -halfW + col * DIORAMA_TILE_PX;
+          const ty = -halfH + row * DIORAMA_TILE_PX;
+          dg.rect(tx, ty, DIORAMA_TILE_PX, DIORAMA_TILE_PX).fill({
+            color: (col + row) % 2 === 0 ? PALETTE.obsidianMid : PALETTE.obsidianLight,
+          });
+          dg.rect(tx, ty, DIORAMA_TILE_PX, 2).fill({ color: PALETTE.borderOuter, alpha: 0.35 });
+          dg.rect(tx, ty + DIORAMA_TILE_PX - 2, DIORAMA_TILE_PX, 2).fill({
+            color: PALETTE.obsidianDeep,
+            alpha: 0.65,
+          });
+        }
+      }
+    }
+
+    // Chunky front cliff riser below tiled surface
+    dg.rect(-halfW, halfH, halfW * 2, 22).fill({ color: PALETTE.obsidianSurface });
+    dg.rect(-halfW, halfH, halfW * 2, 3).fill({ color: PALETTE.borderOuter });
+    dg.rect(-halfW, halfH + 3, halfW * 2, 3).fill({ color: PIXEL_UI_ALT });
+    dg.rect(-halfW, halfH + 19, halfW * 2, 3).fill({ color: PALETTE.obsidianDeep });
+
+    // Mortar seams + brass rivets on front stone blocks
+    for (let col = 0; col < DIORAMA_COLS; col += 1) {
+      const bx = -halfW + col * DIORAMA_TILE_PX;
+      if (col > 0) {
+        dg.rect(bx - 1, halfH + 3, 2, 19).fill({ color: PALETTE.obsidianDeep });
+      }
+      if (col % 2 === 0) {
+        const rx = bx + DIORAMA_TILE_PX * 0.5 - 3;
+        const ry = halfH + 9;
+        dg.rect(rx, ry, 6, 6).fill({ color: PALETTE.amberDeep });
+        dg.rect(rx + 1, ry + 1, 4, 4).fill({ color: PALETTE.amberCore });
+        dg.rect(rx + 1, ry + 1, 2, 2).fill({ color: PALETTE.amberBright });
+      }
+    }
+
+    // 2. Subtle square warm pixel light tiles beneath the torches + pilot chrono floor seal
+    const lg = this.titleLightGfx;
+    lg.clear();
+    const torchFrameL = Math.floor(time * 7) % 2;
+    const torchFrameR = Math.floor(time * 7 + 1) % 2;
+
+    const drawTorchPool = (tx: number, bright: boolean): void => {
+      const ow = bright ? 136 : 124;
+      const oh = bright ? 92 : 84;
+      lg.rect(tx - ow * 0.5, 4 - oh * 0.5, ow, oh).fill({
+        color: PIXEL_FIRE,
+        alpha: bright ? 0.14 : 0.1,
       });
+      const mw = bright ? 92 : 82;
+      const mh = bright ? 62 : 56;
+      lg.rect(tx - mw * 0.5, 4 - mh * 0.5, mw, mh).fill({
+        color: PALETTE.amberCore,
+        alpha: bright ? 0.18 : 0.13,
+      });
+      const iw = bright ? 52 : 44;
+      const ih = bright ? 34 : 28;
+      lg.rect(tx - iw * 0.5, 6 - ih * 0.5, iw, ih).fill({
+        color: PALETTE.amberBright,
+        alpha: bright ? 0.2 : 0.15,
+      });
+      // Ground contact shadow right under brazier base
+      lg.rect(tx - 20, 8, 40, 10).fill({ color: PALETTE.obsidianDeep, alpha: 0.62 });
+      lg.rect(tx - 14, 16, 28, 4).fill({ color: PALETTE.obsidianDeep, alpha: 0.45 });
+    };
+    drawTorchPool(-DIORAMA_TORCH_X, torchFrameL === 0);
+    drawTorchPool(DIORAMA_TORCH_X, torchFrameR === 0);
+
+    // Subtle inlaid chrono pixel seal beneath pilot
+    const pulseStep = Math.floor(time * 2.5) % 2 === 0;
+    const sealCol =
+      aspect === "pyroclast"
+        ? PIXEL_FIRE
+        : aspect === "aegis"
+          ? PALETTE.emeraldCore
+          : PALETTE.cyanCore;
+    const sealHi =
+      aspect === "pyroclast"
+        ? PALETTE.amberBright
+        : aspect === "aegis"
+          ? PALETTE.emeraldBright
+          : PALETTE.cyanBright;
+    lg.rect(-60, -14, 120, 56).stroke({ color: sealCol, width: 2, alpha: 0.36 });
+    lg.rect(-46, -6, 92, 40).fill({ color: sealCol, alpha: pulseStep ? 0.1 : 0.06 });
+    lg.rect(-60, -14, 8, 8).fill({ color: sealHi, alpha: 0.55 });
+    lg.rect(52, -14, 8, 8).fill({ color: sealHi, alpha: 0.55 });
+    lg.rect(-60, 34, 8, 8).fill({ color: sealHi, alpha: 0.55 });
+    lg.rect(52, 34, 8, 8).fill({ color: sealHi, alpha: 0.55 });
+
+    // Pilot pixel contact shadow
+    lg.rect(-28, 12, 56, 12).fill({ color: PALETTE.obsidianDeep, alpha: 0.58 });
+    lg.rect(-20, 22, 40, 4).fill({ color: PALETTE.obsidianDeep, alpha: 0.4 });
+
+    // 3. Brazier torch sprites (3x) and selected pilot sprite (4x with gentle idle bob)
+    const torchTexL = this.getAtlasTex(`prop_torch_${torchFrameL}`);
+    const torchTexR = this.getAtlasTex(`prop_torch_${torchFrameR}`);
+    if (this.titleTorchLeft) {
+      if (torchTexL) {
+        this.titleTorchLeft.texture = torchTexL;
+        this.titleTorchLeft.scale.set(3);
+        this.titleTorchLeft.position.set(-DIORAMA_TORCH_X, -22);
+        this.titleTorchLeft.visible = true;
+      } else {
+        this.titleTorchLeft.visible = false;
+      }
+    }
+    if (this.titleTorchRight) {
+      if (torchTexR) {
+        this.titleTorchRight.texture = torchTexR;
+        this.titleTorchRight.scale.set(3);
+        this.titleTorchRight.position.set(DIORAMA_TORCH_X, -22);
+        this.titleTorchRight.visible = true;
+      } else {
+        this.titleTorchRight.visible = false;
+      }
     }
 
-    // Orbiting shard nodes around the title prism
-    for (let i = 0; i < 6; i += 1) {
-      const a = time * 0.28 + (i / 6) * Math.PI * 2;
-      const ox = cx + Math.cos(a) * r * 1.08;
-      const oy = cy + Math.sin(a) * r * 1.08;
-      drawDiamond(g, ox, oy, 8.5 + (i % 2) * 3.5, a);
-      g.fill({ color: i % 2 === 0 ? PALETTE.cyanBright : PALETTE.amberBright, alpha: 0.85 }).stroke(
-        {
-          color: PALETTE.white,
-          width: 1,
-          alpha: 0.55,
-        },
-      );
+    const pilotFrame = Math.floor(time * 2.5) % 2;
+    const pilotTex =
+      this.getAtlasTex(`player_${aspect}_${pilotFrame}`) ??
+      this.getAtlasTex(`player_chronomancer_${pilotFrame}`);
+    const pilotBob = Math.round(Math.sin(time * 3.0) * 3);
+    if (this.titlePilotSprite) {
+      if (pilotTex) {
+        this.titlePilotSprite.texture = pilotTex;
+        this.titlePilotSprite.scale.set(4);
+        this.titlePilotSprite.position.set(0, -24 + pilotBob);
+        this.titlePilotSprite.visible = true;
+      } else {
+        this.titlePilotSprite.visible = false;
+      }
     }
 
-    // Center translucent faceted obsidian chronoshard
-    const coreR = r * 0.44;
-    drawDiamond(g, cx, cy, coreR, Math.PI * 0.5 + Math.sin(time * 0.7) * 0.08);
-    g.fill({ color: PALETTE.obsidianSurface, alpha: 0.76 }).stroke({
-      color: PALETTE.cyanBright,
-      width: 2.6,
-      alpha: 0.72,
-    });
-    drawDiamond(g, cx, cy, coreR * 0.56, Math.PI * 0.5 - time * 0.22);
-    g.fill({ color: PALETTE.cyanCore, alpha: 0.24 }).stroke({
-      color: PALETTE.amberBright,
-      width: 1.8,
-      alpha: 0.62,
-    });
+    // Fallback blocky torches & pilot silhouette when atlas fails to load
+    if (!this.hasAtlas) {
+      for (const tx of [-DIORAMA_TORCH_X, DIORAMA_TORCH_X]) {
+        lg.rect(tx - 16, -4, 32, 16).fill({ color: PALETTE.borderOuter });
+        lg.rect(tx - 10, -34, 20, 30).fill({ color: PIXEL_FIRE });
+        lg.rect(tx - 6, -42, 12, 18).fill({ color: PALETTE.amberBright });
+      }
+      lg.rect(-24, -64 + pilotBob, 48, 76).fill({ color: sealCol });
+      lg.rect(-12, -52 + pilotBob, 24, 16).fill({ color: PALETTE.white });
+    }
+
+    // 4. Rising chunky orange campfire & cool ice pixel embers
+    const eg = this.titleEmberGfx;
+    eg.clear();
+    for (let i = 0; i < this.titleEmbers.length; i += 1) {
+      const em = this.titleEmbers[i];
+      if (!em) continue;
+      const progress = (time * em.speed + em.phase) % 1;
+      const ex = Math.round(em.originX + Math.sin(time * 2.4 + em.phase * 6.28) * em.driftAmp);
+      const ey = Math.round(em.originY - progress * em.riseHeight);
+      const alpha = progress > 0.72 ? 0.5 : 0.94;
+      const color = em.isIce
+        ? progress < 0.35
+          ? PALETTE.white
+          : progress < 0.7
+            ? PALETTE.cyanBright
+            : PALETTE.cyanCore
+        : progress < 0.3
+          ? PALETTE.amberBright
+          : progress < 0.65
+            ? PALETTE.amberCore
+            : PIXEL_FIRE;
+      const sz = progress > 0.78 ? 2 : em.size;
+      eg.rect(ex, ey, sz, sz).fill({ color, alpha });
+    }
   }
 
   private rebuildStaticArena(act: number, isTutorial = false): void {
-    const g = this.arenaStaticGfx;
-    g.clear();
+    // Clear scorch decals on act change or tutorial mode swap
+    this.clearDecals();
 
+    const actIndex = act === 2 ? 2 : act >= 3 ? 3 : 1;
     const accent = isTutorial
+      ? PALETTE.cyanCore
+      : actIndex === 2
+        ? PALETTE.amberDeep
+        : actIndex === 3
+          ? PALETTE.violetCore
+          : PALETTE.cyanDeep;
+    const accentBright = isTutorial
       ? PALETTE.cyanBright
-      : act === 2
+      : actIndex === 2
         ? PALETTE.amberCore
-        : act >= 3
+        : actIndex === 3
           ? PALETTE.violetCore
           : PALETTE.cyanCore;
     const floorFill = isTutorial
-      ? 0x07131d
-      : act === 2
-        ? 0x160e0b
-        : act >= 3
-          ? 0x0d0818
+      ? PALETTE.obsidianSurface
+      : actIndex === 2
+        ? PALETTE.crimsonDeep
+        : actIndex === 3
+          ? PIXEL_VAULT
           : PALETTE.obsidianMid;
+    const floorAlt = isTutorial
+      ? PALETTE.obsidianLight
+      : actIndex === 2
+        ? PIXEL_KILN_ALT
+        : actIndex === 3
+          ? PIXEL_VAULT_ALT
+          : PALETTE.obsidianLight;
 
-    // Soft outer drop shadow halo around the glass slab
-    g.roundRect(-14, -14, ARENA_WIDTH + 28, ARENA_HEIGHT + 28, 22).fill({
-      color: 0x03050a,
-      alpha: 0.72,
+    // 1. Base backing + hard pixel drop shadow
+    const bg = this.arenaStaticGfx;
+    bg.clear();
+    bg.rect(-10, -8, ARENA_WIDTH + 30, ARENA_HEIGHT + 30).fill({
+      color: PALETTE.obsidianDeep,
+      alpha: 0.85,
     });
-    g.roundRect(-5, -5, ARENA_WIDTH + 10, ARENA_HEIGHT + 10, 16).stroke({
-      color: accent,
+    bg.rect(0, 0, ARENA_WIDTH, ARENA_HEIGHT).fill({ color: floorFill });
+
+    // 2. Populate 32x32 dungeon floor tile sprites in place (deterministic hash per cell)
+    const tileTint = isTutorial ? PALETTE.cyanBright : 0xffffff;
+    let idx = 0;
+    for (let row = 0; row < ARENA_TILE_ROWS; row += 1) {
+      for (let col = 0; col < ARENA_TILE_COLS; col += 1) {
+        const sp = this.arenaTileSprites[idx];
+        idx += 1;
+        if (!sp) continue;
+        if (!this.hasAtlas) {
+          sp.visible = false;
+          continue;
+        }
+        const variant = hashTileVariant(col, row, actIndex);
+        const tex = this.getAtlasTex(`tile_act${actIndex}_${variant}`);
+        if (tex) {
+          sp.texture = tex;
+          sp.tint = tileTint;
+          sp.alpha = isTutorial ? 0.88 : 1;
+          sp.visible = true;
+        } else {
+          sp.visible = false;
+        }
+      }
+    }
+
+    // Fallback pixel checkerboard grid when atlas is unavailable
+    if (!this.hasAtlas) {
+      for (let row = 0; row < ARENA_TILE_ROWS; row += 1) {
+        for (let col = 0; col < ARENA_TILE_COLS; col += 1) {
+          const x = col * TILE_SIZE;
+          const y = row * TILE_SIZE;
+          if ((row + col) % 2 === 1) {
+            bg.rect(
+              x,
+              y,
+              Math.min(TILE_SIZE, ARENA_WIDTH - x),
+              Math.min(TILE_SIZE, ARENA_HEIGHT - y),
+            ).fill({ color: floorAlt, alpha: 0.45 });
+          }
+          bg.rect(x, y, TILE_SIZE, 1).fill({ color: PALETTE.obsidianDeep, alpha: 0.35 });
+          bg.rect(x, y, 1, TILE_SIZE).fill({ color: PALETTE.obsidianDeep, alpha: 0.35 });
+        }
+      }
+    }
+
+    // 3. Subtle pixel center inlay + crisp tutorial blueprint markers
+    const ig = this.arenaFloorInlayGfx;
+    ig.clear();
+    const cx = Math.round(ARENA_WIDTH * 0.5);
+    const cy = Math.round(ARENA_HEIGHT * 0.5);
+
+    // Subtle square center sanctum floor inlay (pixelated corners, stays quiet under combat)
+    ig.rect(cx - 128, cy - 128, 256, 256).stroke({
+      color: accentBright,
       width: 2,
-      alpha: 0.34,
+      alpha: isTutorial ? 0.24 : 0.14,
     });
-
-    // Main arena floor
-    g.roundRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT, 12)
-      .fill({ color: floorFill, alpha: 0.96 })
-      .stroke({ color: isTutorial ? PALETTE.cyanCore : PALETTE.borderOuter, width: 2.4 });
-
-    // Swap smooth radial-gradient corner glow textures to match current Act
-    const actGlowTex = isTutorial
-      ? this.glowTexCyan
-      : act === 2
-        ? this.glowTexAmber
-        : act >= 3
-          ? this.glowTexViolet
-          : this.glowTexCyan;
-    const pairTex = act === 2 ? this.glowTexCyan : this.glowTexAmber;
-    if (actGlowTex && pairTex) {
-      const s0 = this.cornerSprites[0];
-      const s1 = this.cornerSprites[1];
-      const s2 = this.cornerSprites[2];
-      const s3 = this.cornerSprites[3];
-      if (s0) s0.texture = actGlowTex;
-      if (s1) s1.texture = pairTex;
-      if (s2) s2.texture = pairTex;
-      if (s3) s3.texture = actGlowTex;
-    }
-
-    // Inner recessed bevel highlight
-    g.roundRect(8, 8, ARENA_WIDTH - 16, ARENA_HEIGHT - 16, 8).stroke({
-      color: PALETTE.white,
-      width: 1,
-      alpha: 0.08,
+    ig.rect(cx - 64, cy - 64, 128, 128).stroke({
+      color: accentBright,
+      width: 2,
+      alpha: isTutorial ? 0.22 : 0.12,
     });
-
-    // Subtle floor grid tinted by Act theme (crisp blueprint grid in Tutorial)
-    const step = isTutorial ? 50 : 55;
-    const gridColor = isTutorial
-      ? PALETTE.cyanCore
-      : act === 2
-        ? PALETTE.amberCore
-        : act >= 3
-          ? PALETTE.violetCore
-          : PALETTE.borderOuter;
-    const gridAlpha = isTutorial ? 0.16 : act === 2 ? 0.1 : act >= 3 ? 0.12 : 0.24;
-    for (let x = step; x < ARENA_WIDTH; x += step) {
-      g.moveTo(x, 12)
-        .lineTo(x, ARENA_HEIGHT - 12)
-        .stroke({ color: gridColor, width: 1, alpha: gridAlpha });
+    // Center cross pixel ticks
+    for (let d = -160; d <= 160; d += 16) {
+      if (Math.abs(d) < 16) continue;
+      ig.rect(cx + d - 2, cy - 1, 4, 2).fill({ color: accentBright, alpha: 0.16 });
+      ig.rect(cx - 1, cy + d - 2, 2, 4).fill({ color: accentBright, alpha: 0.16 });
     }
-    for (let y = step; y < ARENA_HEIGHT; y += step) {
-      g.moveTo(12, y)
-        .lineTo(ARENA_WIDTH - 12, y)
-        .stroke({ color: gridColor, width: 1, alpha: gridAlpha });
-    }
+    ig.rect(cx - 4, cy - 4, 8, 8).fill({ color: accentBright, alpha: 0.2 });
 
-    // Tutorial blueprint corner calibrator brackets
     if (isTutorial) {
-      const b = 34;
-      const m = 22;
-      const pts: [number, number, number, number][] = [
+      // Crisp blueprint pixel L-brackets at corners + edge ruler ticks
+      const bLen = 36;
+      const m = 20;
+      const corners: readonly (readonly [number, number, number, number])[] = [
         [m, m, 1, 1],
         [ARENA_WIDTH - m, m, -1, 1],
         [m, ARENA_HEIGHT - m, 1, -1],
         [ARENA_WIDTH - m, ARENA_HEIGHT - m, -1, -1],
       ];
-      for (const [bx, by, sx, sy] of pts) {
-        g.moveTo(bx, by + sy * b)
-          .lineTo(bx, by)
-          .lineTo(bx + sx * b, by)
-          .stroke({ color: PALETTE.cyanBright, width: 2.2, alpha: 0.45 });
+      for (const [bx, by, sx, sy] of corners) {
+        const hx = sx > 0 ? bx : bx - bLen;
+        const vy = sy > 0 ? by : by - bLen;
+        ig.rect(hx, sy > 0 ? by : by - 4, bLen, 4).fill({ color: PALETTE.cyanBright, alpha: 0.52 });
+        ig.rect(sx > 0 ? bx : bx - 4, vy, 4, bLen).fill({ color: PALETTE.cyanBright, alpha: 0.52 });
+        ig.rect(bx - 2, by - 2, 4, 4).fill({ color: PALETTE.white, alpha: 0.72 });
+      }
+      for (let rx = 100; rx < ARENA_WIDTH; rx += 100) {
+        ig.rect(rx - 1, 8, 2, 10).fill({ color: PALETTE.cyanCore, alpha: 0.42 });
+        ig.rect(rx - 1, ARENA_HEIGHT - 18, 2, 10).fill({ color: PALETTE.cyanCore, alpha: 0.42 });
+      }
+      for (let ry = 100; ry < ARENA_HEIGHT; ry += 100) {
+        ig.rect(8, ry - 1, 10, 2).fill({ color: PALETTE.cyanCore, alpha: 0.42 });
+        ig.rect(ARENA_WIDTH - 18, ry - 1, 10, 2).fill({ color: PALETTE.cyanCore, alpha: 0.42 });
       }
     }
 
-    // Center geometric prism floor inlay + compass tick ring
-    const cx = ARENA_WIDTH * 0.5;
-    const cy = ARENA_HEIGHT * 0.5;
-    g.circle(cx, cy, 180).stroke({ color: accent, width: 1.4, alpha: 0.19 });
-    g.circle(cx, cy, 166).stroke({ color: accent, width: 1, alpha: 0.1 });
-    g.circle(cx, cy, 90).stroke({ color: accent, width: 1.1, alpha: 0.2 });
+    // 4. Chunky beveled dark-stone & brass-rivet pixel perimeter wall border
+    const wg = this.arenaBorderGfx;
+    wg.clear();
+    const w = ARENA_WIDTH;
+    const h = ARENA_HEIGHT;
+    const wallT = 16;
 
-    if (act === 2 && !isTutorial) {
-      // Molten Foundry glowing conduit channels
-      g.moveTo(24, cy)
-        .lineTo(cx - 180, cy)
-        .stroke({ color: PALETTE.amberCore, width: 3, alpha: 0.22 });
-      g.moveTo(cx + 180, cy)
-        .lineTo(ARENA_WIDTH - 24, cy)
-        .stroke({ color: PALETTE.amberCore, width: 3, alpha: 0.22 });
-      g.circle(cx, cy, 250).stroke({ color: PALETTE.amberCore, width: 1.6, alpha: 0.14 });
-    } else if (act >= 3 && !isTutorial) {
-      // Singularity Horizon fractured gravity rings
-      g.circle(cx, cy, 260).stroke({ color: PALETTE.gold, width: 1.4, alpha: 0.16 });
-      g.circle(cx, cy, 310).stroke({ color: PALETTE.violetCore, width: 1.2, alpha: 0.14 });
-    }
-
-    for (let i = 0; i < 24; i += 1) {
-      const a = (i / 24) * Math.PI * 2;
-      const isMajor = i % 6 === 0;
-      const r0 = isMajor ? 156 : 168;
-      const r1 = isMajor ? 186 : 180;
-      g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0)
-        .lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1)
-        .stroke({
-          color: isMajor ? PALETTE.amberBright : accent,
-          width: isMajor ? 1.8 : 1,
-          alpha: isMajor ? 0.3 : 0.16,
-        });
-    }
-    g.poly(drawHex(cx, cy, 138, 0), true).stroke({
-      color: act >= 3 && !isTutorial ? PALETTE.gold : PALETTE.amberCore,
-      width: 1.2,
-      alpha: 0.16,
+    // Outer 2px ink outline around entire frame
+    wg.rect(-wallT - 2, -wallT - 2, w + wallT * 2 + 4, wallT + 2).fill({
+      color: PALETTE.obsidianDeep,
     });
-    g.moveTo(cx - 216, cy)
-      .lineTo(cx + 216, cy)
-      .stroke({ color: accent, width: 1, alpha: 0.11 });
-    g.moveTo(cx, cy - 172)
-      .lineTo(cx, cy + 172)
-      .stroke({ color: accent, width: 1, alpha: 0.11 });
+    wg.rect(-wallT - 2, h, w + wallT * 2 + 4, wallT + 2).fill({ color: PALETTE.obsidianDeep });
+    wg.rect(-wallT - 2, 0, wallT + 2, h).fill({ color: PALETTE.obsidianDeep });
+    wg.rect(w, 0, wallT + 2, h).fill({ color: PALETTE.obsidianDeep });
+
+    // Stone slab body (UI Surface #1f1c29)
+    wg.rect(-wallT, -wallT, w + wallT * 2, wallT).fill({ color: PALETTE.obsidianSurface });
+    wg.rect(-wallT, h, w + wallT * 2, wallT).fill({ color: PALETTE.obsidianSurface });
+    wg.rect(-wallT, 0, wallT, h).fill({ color: PALETTE.obsidianSurface });
+    wg.rect(w, 0, wallT, h).fill({ color: PALETTE.obsidianSurface });
+
+    // Beveled stone outer highlight (#48445c) on top & left, deep shadow (#110e17) on bottom & right
+    wg.rect(-wallT, -wallT, w + wallT * 2, 3).fill({ color: PALETTE.borderOuter });
+    wg.rect(-wallT, -wallT, 3, h + wallT * 2).fill({ color: PALETTE.borderOuter });
+    wg.rect(-wallT, h + wallT - 3, w + wallT * 2, 3).fill({ color: PALETTE.obsidianDeep });
+    wg.rect(w + wallT - 3, -wallT, 3, h + wallT * 2).fill({ color: PALETTE.obsidianDeep });
+
+    // Inner stepped stone face + Act trim line
+    wg.rect(-6, -6, w + 12, 6).fill({ color: PIXEL_UI_ALT });
+    wg.rect(-6, h, w + 12, 6).fill({ color: PALETTE.obsidianDeep });
+    wg.rect(-6, -6, 6, h + 12).fill({ color: PIXEL_UI_ALT });
+    wg.rect(w, -6, 6, h + 12).fill({ color: PALETTE.obsidianDeep });
+    wg.rect(-2, -2, w + 4, h + 4).stroke({ color: accent, width: 2 });
+
+    // Stone brick mortar notches every 64px
+    for (let x = 64; x < w; x += 64) {
+      wg.rect(x - 1, -wallT + 3, 2, wallT - 5).fill({ color: PALETTE.obsidianDeep });
+      wg.rect(x - 1, h + 2, 2, wallT - 5).fill({ color: PALETTE.obsidianDeep });
+    }
+    for (let y = 64; y < h; y += 64) {
+      wg.rect(-wallT + 3, y - 1, wallT - 5, 2).fill({ color: PALETTE.obsidianDeep });
+      wg.rect(w + 2, y - 1, wallT - 5, 2).fill({ color: PALETTE.obsidianDeep });
+    }
+
+    // Brass rivets (#9e5a1d base, #e69c2e core, #fae166 glint)
+    const drawRivet = (rx: number, ry: number): void => {
+      wg.rect(rx - 3, ry - 3, 6, 6).fill({ color: PALETTE.amberDeep });
+      wg.rect(rx - 2, ry - 2, 4, 4).fill({ color: PALETTE.amberCore });
+      wg.rect(rx - 2, ry - 2, 2, 2).fill({ color: PALETTE.amberBright });
+    };
+    for (let x = 96; x < w - 64; x += 128) {
+      drawRivet(x, -9);
+      drawRivet(x, h + 9);
+    }
+    for (let y = 96; y < h - 64; y += 128) {
+      drawRivet(-9, y);
+      drawRivet(w + 9, y);
+    }
+    // Chunky corner rivets
+    drawRivet(-9, -9);
+    drawRivet(w + 9, -9);
+    drawRivet(-9, h + 9);
+    drawRivet(w + 9, h + 9);
   }
 
   private drawArenaAnimatedFrame(arena: ArenaState, time: number): void {
@@ -1756,36 +2140,44 @@ export class PixiRenderer {
     g.clear();
 
     const slowBlend = clamp(1 - (this.smoothTimeScale - TIME_SCALE_SLOW) / 0.95, 0, 1);
-    const borderCol = lerpColor(PALETTE.amberCore, PALETTE.cyanCore, slowBlend);
-    const pulse = 0.55 + 0.45 * Math.sin(time * (slowBlend > 0.5 ? 2.1 : 5.2));
+    const borderCol = slowBlend > 0.5 ? PALETTE.cyanCore : PALETTE.amberCore;
+    const pulseOn = Math.floor(time * (slowBlend > 0.5 ? 2.5 : 5.0)) % 2 === 0;
 
-    // Reactive border rim glow tinted by time-dilation state
-    g.roundRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT, 12).stroke({
+    // Crisp reactive pixel inner border accent tinted by time-dilation state
+    g.rect(0, 0, ARENA_WIDTH, ARENA_HEIGHT).stroke({
       color: borderCol,
-      width: 2.2,
-      alpha: 0.25 + pulse * 0.22 + this.snapPulseAmber * 0.35,
+      width: 2,
+      alpha: 0.3 + (pulseOn ? 0.25 : 0.08) + this.snapPulseAmber * 0.4,
     });
 
-    // Pulsing corner prism pylons
+    // Crisp pixel corner beacon lamps (no soft blurred circles)
     for (let i = 0; i < ARENA_CORNERS.length; i += 1) {
       const c = ARENA_CORNERS[i];
       if (!c) continue;
       const [px, py] = c;
-      g.circle(px, py, 14 + pulse * 3).fill({ color: borderCol, alpha: 0.12 });
-      drawDiamond(g, px, py, 8, time * 0.8 + i * 0.5);
-      g.fill({ color: PALETTE.obsidianLight }).stroke({ color: borderCol, width: 2, alpha: 0.85 });
-      g.circle(px, py, 2.8).fill({ color: PALETTE.white, alpha: 0.95 });
+      const lampOn = Math.floor(time * 3 + i) % 2 === 0;
+      g.rect(px - 6, py - 6, 12, 12).fill({ color: PALETTE.obsidianDeep });
+      g.rect(px - 4, py - 4, 8, 8).fill({ color: PALETTE.obsidianLight });
+      g.rect(px - 2, py - 2, 4, 4).fill({
+        color: lampOn ? (slowBlend > 0.5 ? PALETTE.cyanBright : PALETTE.amberBright) : borderCol,
+      });
     }
 
-    // Subtle slow-motion rotating chrono dial at center floor
-    if (slowBlend > 0.12) {
-      const cx = ARENA_WIDTH * 0.5;
-      const cy = ARENA_HEIGHT * 0.5;
-      g.poly(drawHex(cx, cy, 182, arena.realElapsed * 0.18), true).stroke({
-        color: PALETTE.cyanBright,
-        width: 1.2,
-        alpha: slowBlend * 0.18,
-      });
+    // Subtle slow-motion pixel reticle brackets at center when time dilation engages
+    if (slowBlend > 0.25) {
+      const cx = Math.round(ARENA_WIDTH * 0.5);
+      const cy = Math.round(ARENA_HEIGHT * 0.5);
+      const d = 148 + (Math.floor(arena.realElapsed * 4) % 2) * 4;
+      const len = 14;
+      const a = slowBlend * 0.35;
+      g.rect(cx - d, cy - d, len, 2).fill({ color: PALETTE.cyanBright, alpha: a });
+      g.rect(cx - d, cy - d, 2, len).fill({ color: PALETTE.cyanBright, alpha: a });
+      g.rect(cx + d - len, cy - d, len, 2).fill({ color: PALETTE.cyanBright, alpha: a });
+      g.rect(cx + d - 2, cy - d, 2, len).fill({ color: PALETTE.cyanBright, alpha: a });
+      g.rect(cx - d, cy + d - 2, len, 2).fill({ color: PALETTE.cyanBright, alpha: a });
+      g.rect(cx - d, cy + d - len, 2, len).fill({ color: PALETTE.cyanBright, alpha: a });
+      g.rect(cx + d - len, cy + d - 2, len, 2).fill({ color: PALETTE.cyanBright, alpha: a });
+      g.rect(cx + d - 2, cy + d - len, 2, len).fill({ color: PALETTE.cyanBright, alpha: a });
     }
   }
 
@@ -2603,45 +2995,64 @@ export class PixiRenderer {
     const g = this.shadowGfx;
     g.clear();
 
-    // Angled soft contact shadows for pillars
+    const drawPixelShadow = (
+      cx: number,
+      cy: number,
+      hw: number,
+      hh: number,
+      alpha: number,
+    ): void => {
+      const rx = Math.round(cx);
+      const ry = Math.round(cy);
+      const rw = Math.max(4, Math.round(hw));
+      const rh = Math.max(2, Math.round(hh));
+      g.rect(rx - rw, ry - rh + 2, rw * 2, Math.max(2, rh * 2 - 4)).fill({
+        color: PALETTE.obsidianDeep,
+        alpha,
+      });
+      g.rect(rx - Math.round(rw * 0.72), ry - rh, Math.round(rw * 1.44), rh * 2).fill({
+        color: PALETTE.obsidianDeep,
+        alpha: alpha * 0.85,
+      });
+    };
+
+    // Stepped pixel contact shadows for pillars
     for (let i = 0; i < arena.pillars.length; i += 1) {
       const p = arena.pillars[i];
       if (!p) continue;
-      g.ellipse(p.x + 8, p.y + 10, p.radius * 1.08, p.radius * 0.85).fill({
-        color: 0x02040a,
-        alpha: 0.48,
-      });
+      drawPixelShadow(p.x + 2, p.y + 16, p.radius * 1.05, 8, 0.48);
     }
     // Pickup shadows
     for (let i = 0; i < arena.pickups.length; i += 1) {
       const pk = arena.pickups[i];
       if (!pk) continue;
-      g.ellipse(pk.x + 2, pk.y + 8, 6, 3).fill({ color: 0x02040a, alpha: 0.36 });
+      drawPixelShadow(pk.x, pk.y + 11, 8, 3, 0.42);
     }
     // Enemy shadows
     for (let i = 0; i < arena.enemies.length; i += 1) {
       const e = arena.enemies[i];
       if (!e) continue;
-      g.ellipse(e.x + 4, e.y + e.radius * 0.62, e.radius * 0.92, e.radius * 0.48).fill({
-        color: 0x02040a,
-        alpha: 0.44,
-      });
+      drawPixelShadow(e.x, e.y + e.radius * 0.72, e.radius * 0.9, e.isBoss ? 10 : 5, 0.48);
     }
     // Player shadow
     const pl = arena.player;
-    g.ellipse(pl.x + 3, pl.y + pl.radius * 0.66, pl.radius * 0.88, pl.radius * 0.44).fill({
-      color: 0x02040a,
-      alpha: 0.48,
-    });
+    drawPixelShadow(pl.x, pl.y + 16, 16, 5, 0.5);
   }
 
   private drawPillars(pillars: Pillar[], time: number): void {
     const g = this.pillarGfx;
     g.clear();
 
-    for (let i = 0; i < pillars.length; i += 1) {
-      const p = pillars[i];
-      if (!p) continue;
+    const poolLen = this.pillarSprites.length;
+    for (let i = 0; i < poolLen; i += 1) {
+      const sp = this.pillarSprites[i];
+      if (!sp) continue;
+      const p = i < pillars.length ? pillars[i] : undefined;
+      if (!p) {
+        sp.visible = false;
+        continue;
+      }
+
       const r = p.radius;
       const kind = p.kind ?? "obsidian";
       const flash = clamp((p.hitFlash ?? 0) * 7.2, 0, 1);
@@ -2649,208 +3060,80 @@ export class PixiRenderer {
       const hp = p.hp ?? maxHp;
       const hpRatio = maxHp > 0 ? clamp(hp / maxHp, 0, 1) : 1;
 
+      let key = "pillar_obsidian";
       if (kind === "crystal") {
-        const pulse = 0.78 + 0.22 * Math.sin(time * 2.8 + i * 1.1);
-        const topY = p.y - Math.min(12, p.height * 0.24);
-        const baseFill = lerpColor(0x0b394f, PALETTE.white, flash * 0.78);
-        const crownFill = lerpColor(PALETTE.cyanCore, PALETTE.white, flash * 0.72);
-        const rimCol = lerpColor(PALETTE.cyanBright, PALETTE.white, flash);
-
-        // Translucent cyan ambient aura
-        g.circle(p.x, p.y, r + 6 + pulse * 2).fill({
-          color: PALETTE.cyanCore,
-          alpha: 0.14 + flash * 0.16,
-        });
-
-        // Base faceted crystal prism
-        const basePts = drawHex(p.x, p.y, r, Math.PI / 6);
-        g.poly(basePts, true)
-          .fill({ color: baseFill, alpha: 0.74 + flash * 0.22 })
-          .stroke({ color: rimCol, width: 2.2, alpha: 0.9 });
-
-        // Elevated crown + facet ridge seams
-        const crownPts = drawHex(p.x, topY, r * 0.72, Math.PI / 6);
-        g.poly(crownPts, true)
-          .fill({ color: crownFill, alpha: 0.56 + flash * 0.34 })
-          .stroke({ color: PALETTE.white, width: 1.3, alpha: 0.78 });
-
-        for (let k = 0; k < 6; k += 1) {
-          const bx = basePts[k * 2];
-          const by = basePts[k * 2 + 1];
-          const cx = crownPts[k * 2];
-          const cy = crownPts[k * 2 + 1];
-          if (bx !== undefined && by !== undefined && cx !== undefined && cy !== undefined) {
-            g.moveTo(bx, by)
-              .lineTo(cx, cy)
-              .stroke({ color: PALETTE.cyanBright, width: 1.1, alpha: 0.48 });
-          }
-        }
-
-        // Glint highlight diamond
-        drawDiamond(g, p.x - r * 0.12, topY - r * 0.14, r * 0.34, Math.PI * 0.25);
-        g.fill({ color: PALETTE.white, alpha: 0.32 * pulse + flash * 0.45 });
-
-        // Progressive fracture crack lines when damaged
-        if (hpRatio < 0.85) {
-          g.moveTo(p.x - r * 0.45, topY - r * 0.2)
-            .lineTo(p.x - r * 0.08, topY + r * 0.08)
-            .lineTo(p.x + r * 0.18, topY - r * 0.18)
-            .stroke({ color: PALETTE.white, width: 1.6, alpha: 0.9 });
-        }
-        if (hpRatio < 0.55) {
-          g.moveTo(p.x - r * 0.08, topY + r * 0.08)
-            .lineTo(p.x + r * 0.48, topY + r * 0.36)
-            .moveTo(p.x - r * 0.08, topY + r * 0.08)
-            .lineTo(p.x - r * 0.26, topY + r * 0.56)
-            .stroke({ color: PALETTE.white, width: 1.7, alpha: 0.95 });
-        }
-        if (hpRatio < 0.3) {
-          g.moveTo(p.x + r * 0.18, topY - r * 0.18)
-            .lineTo(p.x + r * 0.54, topY - r * 0.42)
-            .stroke({ color: PALETTE.cyanBright, width: 1.8, alpha: 0.95 });
-        }
-
-        // Compact HP bar when damaged
-        if (maxHp > 0 && hp < maxHp) {
-          const bw = Math.max(30, r * 1.45);
-          const bh = 4;
-          const bx = p.x - bw * 0.5;
-          const by = p.y + r + 7;
-          g.roundRect(bx - 1, by - 1, bw + 2, bh + 2, 2).fill({
-            color: PALETTE.obsidianDeep,
-            alpha: 0.88,
-          });
-          if (hpRatio > 0) {
-            g.roundRect(bx, by, bw * hpRatio, bh, 1.5).fill({
-              color: PALETTE.cyanBright,
-              alpha: 0.95,
-            });
-          }
-        }
-        continue;
+        key =
+          hpRatio > 0.66
+            ? "pillar_crystal_0"
+            : hpRatio > 0.33
+              ? "pillar_crystal_1"
+              : "pillar_crystal_2";
+      } else if (kind === "heat_vent") {
+        key = Math.floor(time * 6 + i) % 2 === 0 ? "pillar_vent_0" : "pillar_vent_1";
       }
 
-      if (kind === "heat_vent") {
-        const heatPulse = 0.5 + 0.5 * Math.sin(time * 5.2 + i * 1.9);
-        const topY = p.y - Math.min(8, p.height * 0.16);
-        const housingPts: number[] = [];
-        for (let k = 0; k < 8; k += 1) {
-          const a = Math.PI / 8 + (k / 8) * Math.PI * 2;
-          housingPts.push(p.x + Math.cos(a) * r, p.y + Math.sin(a) * r);
-        }
-        const rimCol = lerpColor(PALETTE.amberCore, PALETTE.white, flash);
-        const coreCol = lerpColor(
-          lerpColor(PALETTE.crimsonCore, PALETTE.amberBright, 0.28 + heatPulse * 0.48),
-          PALETTE.white,
-          flash * 0.72,
-        );
-
-        // Pulsing furnace under-glow
-        g.circle(p.x, p.y, r + 9 + heatPulse * 4).fill({
-          color: PALETTE.crimsonCore,
-          alpha: 0.16 + heatPulse * 0.08 + flash * 0.18,
-        });
-
-        // Heavy octagonal industrial housing
-        g.poly(housingPts, true)
-          .fill({ color: lerpColor(0x281617, PALETTE.white, flash * 0.35), alpha: 0.98 })
-          .stroke({ color: rimCol, width: 2.6, alpha: 0.92 });
-
-        // Recessed molten heat vent core
-        g.circle(p.x, topY, r * 0.66)
-          .fill({ color: coreCol, alpha: 0.92 })
-          .stroke({ color: PALETTE.crimsonDeep, width: 2 });
-        g.circle(p.x, topY, r * (0.34 + heatPulse * 0.1)).fill({
-          color: PALETTE.amberBright,
-          alpha: 0.88,
-        });
-
-        // Industrial dark metallic vent grate bars
-        const grateHalf = r * 0.62;
-        for (const offset of VENT_GRATE_OFFSETS) {
-          const gy = topY + r * offset;
-          const chord = Math.sqrt(Math.max(0, grateHalf * grateHalf - (r * offset) ** 2));
-          g.moveTo(p.x - chord, gy)
-            .lineTo(p.x + chord, gy)
-            .stroke({ color: PALETTE.obsidianDeep, width: 2.8, alpha: 0.88 });
-        }
-        g.circle(p.x, topY, r * 0.66).stroke({
-          color: PALETTE.obsidianDeep,
-          width: 2.2,
-          alpha: 0.9,
-        });
-
-        // Rivet highlights around housing
-        for (let k = 0; k < 4; k += 1) {
-          const ra = (k / 4) * Math.PI * 2 + Math.PI * 0.25;
-          g.circle(p.x + Math.cos(ra) * (r * 0.84), p.y + Math.sin(ra) * (r * 0.84), 2.1).fill({
-            color: PALETTE.amberBright,
+      const tex = this.hasAtlas ? this.getAtlasTex(key) : null;
+      if (tex) {
+        sp.texture = tex;
+        sp.scale.set(2);
+        sp.position.set(Math.round(p.x), Math.round(p.y - 4));
+        if (flash > 0.05) {
+          sp.tint = PALETTE.white;
+          sp.blendMode = this.reduceFlashes ? "normal" : "add";
+          // Crisp cream hit-flash highlight edge
+          g.rect(Math.round(p.x - 16), Math.round(p.y - 26), 32, 4).fill({
+            color: PALETTE.white,
             alpha: 0.72,
           });
+        } else {
+          sp.tint = 0xffffff;
+          sp.blendMode = "normal";
         }
-
-        // Progressive glowing rupture cracks when damaged
-        if (hpRatio < 0.85) {
-          g.moveTo(p.x - r * 0.56, topY - r * 0.18)
-            .lineTo(p.x - r * 0.08, topY + r * 0.05)
-            .lineTo(p.x + r * 0.28, topY - r * 0.3)
-            .stroke({ color: PALETTE.white, width: 1.8, alpha: 0.9 });
-        }
-        if (hpRatio < 0.5) {
-          g.moveTo(p.x - r * 0.08, topY + r * 0.05)
-            .lineTo(p.x + r * 0.52, topY + r * 0.42)
-            .moveTo(p.x - r * 0.08, topY + r * 0.05)
-            .lineTo(p.x - r * 0.42, topY + r * 0.48)
-            .stroke({ color: PALETTE.amberBright, width: 2, alpha: 0.96 });
-        }
-
-        // Always subtly visible HP bar so players spot Heat Vents as priority targets
-        if (maxHp > 0) {
-          const bw = Math.max(36, r * 1.65);
-          const bh = 4.5;
-          const bx = p.x - bw * 0.5;
-          const by = p.y + r + 7;
-          const barAlpha = hp < maxHp ? 0.96 : 0.65;
-          g.roundRect(bx - 1, by - 1, bw + 2, bh + 2, 2).fill({
-            color: PALETTE.obsidianDeep,
-            alpha: hp < maxHp ? 0.92 : 0.68,
-          });
-          if (hpRatio > 0) {
-            g.roundRect(bx, by, bw * hpRatio, bh, 1.5).fill({
-              color: lerpColor(PALETTE.crimsonCore, PALETTE.amberBright, 0.45),
-              alpha: barAlpha,
-            });
-          }
-        }
-        continue;
+        sp.visible = true;
+      } else {
+        sp.visible = false;
+        // Clean pixel fallback when atlas fails to load
+        const baseCol =
+          kind === "crystal"
+            ? PALETTE.cyanDeep
+            : kind === "heat_vent"
+              ? PALETTE.crimsonDeep
+              : PALETTE.obsidianLight;
+        const rimCol =
+          kind === "crystal"
+            ? PALETTE.cyanBright
+            : kind === "heat_vent"
+              ? PALETTE.amberCore
+              : PALETTE.borderOuter;
+        const rx = Math.round(p.x - r);
+        const ry = Math.round(p.y - r);
+        const sz = Math.round(r * 2);
+        g.rect(rx - 2, ry - 2, sz + 4, sz + 4).fill({ color: PALETTE.obsidianDeep });
+        g.rect(rx, ry, sz, sz).fill({ color: flash > 0.1 ? PALETTE.white : baseCol });
+        g.rect(rx, ry, sz, 4).fill({ color: rimCol });
       }
 
-      // Default "obsidian" pillar
-      g.poly(drawHex(p.x, p.y, r, Math.PI / 6), true)
-        .fill({ color: PALETTE.obsidianLight, alpha: 0.96 })
-        .stroke({ color: PALETTE.borderGlowCyan, width: 1.8, alpha: 0.42 });
-
-      // Elevated beveled top facet shifted slightly upward for subtle isometric height
-      const topY = p.y - Math.min(10, p.height * 0.22);
-      g.poly(drawHex(p.x, topY, r * 0.78, Math.PI / 6), true)
-        .fill({ color: 0x203252, alpha: 0.96 })
-        .stroke({ color: PALETTE.cyanBright, width: 1.2, alpha: 0.36 });
-
-      // Glint facet highlight
-      const pulse = 0.25 + 0.12 * Math.sin(time * 1.8 + i);
-      g.poly(
-        [
-          p.x,
-          topY - r * 0.6,
-          p.x + r * 0.42,
-          topY - r * 0.2,
-          p.x,
-          topY + r * 0.08,
-          p.x - r * 0.42,
-          topY - r * 0.2,
-        ],
-        true,
-      ).fill({ color: PALETTE.cyanBright, alpha: pulse * 0.55 });
+      // Crisp 1px-ink-bordered pixel HP bar
+      if (maxHp > 0 && (kind === "heat_vent" || hp < maxHp)) {
+        const bw = Math.max(36, Math.round(r * 1.65));
+        const bh = 5;
+        const bx = Math.round(p.x - bw * 0.5);
+        const by = Math.round(p.y + r + 8);
+        const barAlpha = kind === "heat_vent" && hp >= maxHp ? 0.7 : 0.96;
+        g.rect(bx - 1, by - 1, bw + 2, bh + 2).fill({
+          color: PALETTE.obsidianDeep,
+          alpha: barAlpha,
+        });
+        g.rect(bx, by, bw, bh).fill({ color: PALETTE.obsidianSurface, alpha: barAlpha });
+        if (hpRatio > 0) {
+          const fillW = Math.max(1, Math.round(bw * hpRatio));
+          g.rect(bx, by, fillW, bh).fill({
+            color: kind === "heat_vent" ? PIXEL_FIRE : PALETTE.cyanBright,
+            alpha: barAlpha,
+          });
+          g.rect(bx, by, fillW, 1).fill({ color: PALETTE.white, alpha: 0.4 * barAlpha });
+        }
+      }
     }
   }
 
@@ -2858,55 +3141,42 @@ export class PixiRenderer {
     const g = this.pickupGfx;
     g.clear();
 
-    for (let i = 0; i < pickups.length; i += 1) {
-      const pk = pickups[i];
-      if (!pk) continue;
-      const bob = Math.sin(time * 5 + i * 1.7) * 2.5;
-      const px = pk.x;
-      const py = pk.y + bob;
+    const poolLen = this.pickupSprites.length;
+    for (let i = 0; i < poolLen; i += 1) {
+      const sp = this.pickupSprites[i];
+      if (!sp) continue;
+      const pk = i < pickups.length ? pickups[i] : undefined;
+      if (!pk) {
+        sp.visible = false;
+        continue;
+      }
 
-      if (pk.kind === "flux_shard") {
-        g.circle(px, py, 10).fill({ color: PALETTE.cyanCore, alpha: 0.2 });
-        drawDiamond(g, px, py, 7, Math.PI * 0.5 + time * 1.5);
-        g.fill({ color: PALETTE.cyanBright }).stroke({ color: PALETTE.white, width: 1.2 });
-      } else if (pk.kind === "repair_mote") {
-        g.circle(px, py, 11).fill({ color: PALETTE.emeraldCore, alpha: 0.24 });
-        g.poly(
-          [
-            px - 2.5,
-            py - 7,
-            px + 2.5,
-            py - 7,
-            px + 2.5,
-            py - 2.5,
-            px + 7,
-            py - 2.5,
-            px + 7,
-            py + 2.5,
-            px + 2.5,
-            py + 2.5,
-            px + 2.5,
-            py + 7,
-            px - 2.5,
-            py + 7,
-            px - 2.5,
-            py + 2.5,
-            px - 7,
-            py + 2.5,
-            px - 7,
-            py - 2.5,
-            px - 2.5,
-            py - 2.5,
-          ],
-          true,
-        )
-          .fill({ color: PALETTE.emeraldBright })
-          .stroke({ color: PALETTE.white, width: 1 });
+      const bob = Math.round(Math.sin(time * 5 + i * 1.7) * 3);
+      const px = Math.round(pk.x);
+      const py = Math.round(pk.y + bob);
+      const key =
+        pk.kind === "gold_coin"
+          ? "pickup_gold"
+          : pk.kind === "repair_mote"
+            ? "pickup_heal"
+            : "pickup_flux";
+      const tex = this.hasAtlas ? this.getAtlasTex(key) : null;
+      if (tex) {
+        sp.texture = tex;
+        sp.scale.set(2);
+        sp.position.set(px, py);
+        sp.visible = true;
       } else {
-        g.circle(px, py, 9).fill({ color: PALETTE.gold, alpha: 0.2 });
-        g.poly(drawHex(px, py, 6.2, time * 2), true)
-          .fill({ color: PALETTE.amberBright })
-          .stroke({ color: PALETTE.amberDeep, width: 1.4 });
+        sp.visible = false;
+        const col =
+          pk.kind === "gold_coin"
+            ? PALETTE.gold
+            : pk.kind === "repair_mote"
+              ? PALETTE.emeraldBright
+              : PALETTE.cyanBright;
+        g.rect(px - 7, py - 7, 14, 14).fill({ color: PALETTE.obsidianDeep });
+        g.rect(px - 5, py - 5, 10, 10).fill({ color: col });
+        g.rect(px - 2, py - 2, 4, 4).fill({ color: PALETTE.white });
       }
     }
   }
@@ -2917,8 +3187,54 @@ export class PixiRenderer {
     g.clear();
     hpG.clear();
 
-    for (let i = 0; i < arena.enemies.length; i += 1) {
-      const enemy = arena.enemies[i];
+    const enemies = arena.enemies;
+    const poolLen = this.enemySprites.length;
+    for (let i = 0; i < poolLen; i += 1) {
+      const sp = this.enemySprites[i];
+      if (!sp) continue;
+      const enemy = i < enemies.length ? enemies[i] : undefined;
+      if (!enemy) {
+        sp.visible = false;
+        continue;
+      }
+
+      const animHz = enemy.aiState === "telegraph" ? 10 : 5;
+      const frame = Math.floor(time * animHz + enemy.moveSeed * 10) % 2;
+      const tex = this.hasAtlas ? this.getAtlasTex(`enemy_${enemy.archetypeId}_${frame}`) : null;
+
+      if (tex) {
+        const facingX = Math.cos(enemy.facingAngle) < -0.001 ? -1 : 1;
+        const baseScale = 2;
+        const hitPop = enemy.hitFlash > 0.04 ? 0.16 : 0;
+        sp.texture = tex;
+        sp.position.set(Math.round(enemy.x), Math.round(enemy.y));
+        sp.scale.set(facingX * (baseScale + hitPop), baseScale - hitPop * 0.5);
+
+        if (enemy.hitFlash > 0.02) {
+          sp.tint = PALETTE.white;
+          sp.blendMode = this.reduceFlashes ? "normal" : "add";
+        } else if (
+          enemy.aiState === "telegraph" &&
+          !this.reduceFlashes &&
+          Math.floor(time * 16) % 2 === 0
+        ) {
+          sp.tint = PALETTE.crimsonBright;
+          sp.blendMode = "normal";
+        } else {
+          sp.tint = 0xffffff;
+          sp.blendMode = "normal";
+        }
+        sp.visible = true;
+        drawEnemySpriteOverlay(g, hpG, enemy, time);
+      } else {
+        sp.visible = false;
+        drawEnemyEntity(g, hpG, enemy, time);
+      }
+    }
+
+    // Fallback draw if enemy count exceeds sprite pool capacity
+    for (let i = poolLen; i < enemies.length; i += 1) {
+      const enemy = enemies[i];
       if (!enemy) continue;
       drawEnemyEntity(g, hpG, enemy, time);
     }
@@ -2931,43 +3247,75 @@ export class PixiRenderer {
     aimWorldY: number,
     selectedSlot: number | null,
     time: number,
+    aspect: AspectId,
   ): void {
     const g = this.playerGfx;
+    const og = this.playerOverGfx;
     g.clear();
+    og.clear();
+
     const pl = arena.player;
     const angle = Math.atan2(aimWorldY - pl.y, aimWorldX - pl.x);
+    const px = Math.round(pl.x);
+    const py = Math.round(pl.y);
 
-    // Spawn translucent dash afterimages while dashing
+    // Determine horizontal aim facing without jittering at exact vertical aim
+    const aimDx = aimWorldX - pl.x;
+    if (aimDx < -2) {
+      this.lastPlayerFacing = -1;
+    } else if (aimDx > 2) {
+      this.lastPlayerFacing = 1;
+    }
+    const facing = this.lastPlayerFacing;
+
+    // Choose pixel sprite frame (dash / walk 0-1 / idle 0-1)
+    const speed = Math.hypot(pl.vx, pl.vy);
+    let key: string;
+    if (pl.dashTimer > 0) {
+      key = `player_${aspect}_dash`;
+    } else {
+      const frame = Math.floor(time * (speed > 12 ? 10 : 2.5)) % 2;
+      key = `player_${aspect}_${frame}`;
+    }
+    const playerTex = this.hasAtlas
+      ? (this.getAtlasTex(key) ?? this.getAtlasTex("player_chronomancer_0"))
+      : null;
+
+    // Spawn sprite dash afterimages while dashing
     if (pl.dashTimer > 0) {
       this.afterimageSpawnAccum += dt;
       if (this.afterimageSpawnAccum >= 0.025) {
         this.afterimageSpawnAccum = 0;
-        this.spawnAfterimage(pl.x, pl.y, angle, PALETTE.cyanBright);
+        this.spawnAfterimage(pl.x, pl.y, angle, PALETTE.cyanBright, facing, playerTex);
       }
     } else {
       this.afterimageSpawnAccum = 0.03;
     }
 
-    // Subtle graze-zone aura ring when slow-mo is active so dodging risk/reward is clear
+    // Subtle graze-zone pixel dot ring when slow-mo is active
     const slowBlend = clamp(1 - (this.smoothTimeScale - TIME_SCALE_SLOW) / 0.95, 0, 1);
     if (slowBlend > 0.2) {
-      g.circle(pl.x, pl.y, pl.radius + 36).stroke({
-        color: PALETTE.cyanCore,
-        width: 1,
-        alpha: slowBlend * 0.16,
-      });
+      const gr = pl.radius + 36;
+      const dots = 16;
+      for (let i = 0; i < dots; i += 1) {
+        const a = time * 0.4 + (i / dots) * Math.PI * 2;
+        const dx = Math.round(px + Math.cos(a) * gr);
+        const dy = Math.round(py + Math.sin(a) * gr);
+        g.rect(dx - 1, dy - 1, 2, 2).fill({ color: PALETTE.cyanCore, alpha: slowBlend * 0.45 });
+      }
     }
 
-    // Combo glow halo
+    // Combo pixel aura brackets
     if (pl.comboCount > 1) {
-      const glowR = pl.radius + 8 + Math.min(12, pl.comboCount * 1.4);
-      g.circle(pl.x, pl.y, glowR).fill({
-        color: pl.comboCount >= 5 ? PALETTE.amberCore : PALETTE.cyanCore,
-        alpha: 0.12 + 0.06 * Math.sin(time * 8),
-      });
+      const br = Math.round(pl.radius + 10 + Math.min(8, pl.comboCount));
+      const col = pl.comboCount >= 5 ? PALETTE.amberCore : PALETTE.cyanCore;
+      g.rect(px - br, py - br, 6, 2).fill({ color: col, alpha: 0.72 });
+      g.rect(px - br, py - br, 2, 6).fill({ color: col, alpha: 0.72 });
+      g.rect(px + br - 6, py + br - 2, 6, 2).fill({ color: col, alpha: 0.72 });
+      g.rect(px + br - 2, py + br - 6, 2, 6).fill({ color: col, alpha: 0.72 });
     }
 
-    // Crisp dashed tactical aim sightline in slow-mo (< 0.45) or when holding a selected card
+    // Crisp dashed pixel aim line in slow-mo (< 0.45) or when holding a selected card
     const slotColor =
       selectedSlot !== null
         ? (SLOT_COLORS[selectedSlot % SLOT_COLORS.length] ?? PALETTE.cyanBright)
@@ -2975,140 +3323,164 @@ export class PixiRenderer {
     if (selectedSlot !== null || arena.timeScale < 0.45 || slowBlend > 0.45) {
       const dist = Math.hypot(aimWorldX - pl.x, aimWorldY - pl.y);
       if (dist > pl.radius + 14) {
-        const startDist = pl.radius + 10;
+        const startDist = pl.radius + 16;
         const beamLen = Math.min(dist - 12, selectedSlot !== null ? 420 : 340);
         const ux = Math.cos(angle);
         const uy = Math.sin(angle);
-        const beamAlpha = selectedSlot !== null ? 0.78 : Math.max(0.42, slowBlend * 0.62);
-
-        // Soft continuous cyan glow under tactical beam
-        g.moveTo(pl.x + ux * startDist, pl.y + uy * startDist)
-          .lineTo(pl.x + ux * beamLen, pl.y + uy * beamLen)
-          .stroke({
-            color: slotColor,
-            width: selectedSlot !== null ? 5 : 4,
-            alpha: beamAlpha * 0.22,
+        const beamAlpha = selectedSlot !== null ? 0.85 : Math.max(0.5, slowBlend * 0.7);
+        const step = 18;
+        const march = (time * 36) % step;
+        for (let d = startDist; d < beamLen; d += step) {
+          const distNow = d + march * 0.5;
+          if (distNow >= beamLen) break;
+          const sx = Math.round(pl.x + ux * distNow);
+          const sy = Math.round(pl.y + uy * distNow);
+          const sz = selectedSlot !== null ? 4 : 3;
+          const fade = 1 - ((distNow - startDist) / Math.max(1, beamLen - startDist)) * 0.4;
+          g.rect(sx - 2, sy - 2, sz + 2, sz + 2).fill({
+            color: PALETTE.obsidianDeep,
+            alpha: beamAlpha * fade * 0.8,
           });
-
-        // High-contrast crisp dashed segments
-        const dash = 14;
-        const gap = 10;
-        const march = (time * 36) % (dash + gap);
-        for (let d = startDist; d < beamLen; d += dash + gap) {
-          const d0 = Math.max(startDist, d + march * 0.35);
-          const d1 = Math.min(beamLen, d0 + dash);
-          if (d1 <= d0) continue;
-          const fade = 1 - ((d0 - startDist) / Math.max(1, beamLen - startDist)) * 0.45;
-          g.moveTo(pl.x + ux * d0, pl.y + uy * d0)
-            .lineTo(pl.x + ux * d1, pl.y + uy * d1)
-            .stroke({
-              color: selectedSlot !== null ? PALETTE.white : slotColor,
-              width: selectedSlot !== null ? 2.2 : 1.7,
-              alpha: beamAlpha * fade,
-            });
+          g.rect(sx - 1, sy - 1, sz, sz).fill({
+            color: selectedSlot !== null ? PALETTE.white : slotColor,
+            alpha: beamAlpha * fade,
+          });
         }
       }
     }
 
-    // Orbiting micro-shards reflecting current Flux count!
+    // Player pixel sprite (2x = 48x48) with squash/stretch, flip, and hit-blink
+    const blinkSkip = pl.invulnTimer > 0 && Math.floor(time * 24) % 2 === 0;
+    const bodyAlpha = blinkSkip ? 0.45 : 1;
+
+    if (this.playerSprite && playerTex) {
+      this.playerSprite.texture = playerTex;
+      this.playerSprite.position.set(px, py);
+      this.playerSprite.scale.set(facing * 2 * this.playerScaleX, 2 * this.playerScaleY);
+      this.playerSprite.alpha = bodyAlpha;
+      this.playerSprite.tint = pl.invulnTimer > 0 && blinkSkip ? PALETTE.crimsonBright : 0xffffff;
+      this.playerSprite.visible = true;
+    } else {
+      if (this.playerSprite) this.playerSprite.visible = false;
+      // Vector fallback when atlas fails to load
+      const r = pl.radius;
+      const c = Math.cos(angle);
+      const s = Math.sin(angle);
+      const sx = this.playerScaleX;
+      const sy = this.playerScaleY;
+      const p0x = pl.x + r * 1.24 * sx * c;
+      const p0y = pl.y + r * 1.24 * sx * s;
+      const p1lx = PLAYER_WING_COS * r * 0.98 * sx;
+      const p1ly = PLAYER_WING_SIN * r * 0.98 * sy;
+      g.poly(
+        [
+          p0x,
+          p0y,
+          pl.x + p1lx * c - p1ly * s,
+          pl.y + p1lx * s + p1ly * c,
+          pl.x - r * 0.58 * sx * c,
+          pl.y - r * 0.58 * sx * s,
+          pl.x + p1lx * c + p1ly * s,
+          pl.y + p1lx * s - p1ly * c,
+        ],
+        true,
+      )
+        .fill({ color: PALETTE.obsidianLight, alpha: 0.96 * bodyAlpha })
+        .stroke({ color: PALETTE.cyanBright, width: 2.4, alpha: bodyAlpha });
+      drawDiamond(g, pl.x, pl.y, r * 0.68 * ((sx + sy) * 0.5), angle);
+      g.fill({ color: PALETTE.cyanCore, alpha: 0.94 * bodyAlpha });
+    }
+
+    // Orbiting tiny square pixel Flux dots (drawn over sprite)
     const shardCount = Math.min(6, Math.max(0, Math.floor(pl.flux / 20)));
     for (let i = 0; i < shardCount; i += 1) {
       const orbitA = time * 2.1 + (i / Math.max(1, shardCount)) * Math.PI * 2;
-      const sx = pl.x + Math.cos(orbitA) * (pl.radius + 14);
-      const sy = pl.y + Math.sin(orbitA) * (pl.radius + 14);
-      drawDiamond(g, sx, sy, 4.2, orbitA + Math.PI * 0.5);
-      g.fill({ color: PALETTE.cyanBright, alpha: 0.92 }).stroke({
-        color: PALETTE.white,
-        width: 0.8,
-      });
+      const sx = Math.round(pl.x + Math.cos(orbitA) * (pl.radius + 17));
+      const sy = Math.round(pl.y + Math.sin(orbitA) * (pl.radius + 17));
+      og.rect(sx - 3, sy - 3, 6, 6).fill({ color: PALETTE.obsidianDeep });
+      og.rect(sx - 2, sy - 2, 4, 4).fill({ color: PALETTE.cyanCore });
+      og.rect(sx - 2, sy - 2, 2, 2).fill({ color: PALETTE.cyanBright });
     }
 
-    // Aegis hex barrier ring when aegis > 0
+    // Crisp pixel Aegis hex ring when aegis > 0
     if (pl.aegis > 0) {
-      const aegisPulse = 0.72 + 0.28 * Math.sin(time * 6);
-      g.poly(drawHex(pl.x, pl.y, pl.radius + 9, -time * 0.6), true)
-        .fill({ color: PALETTE.emeraldCore, alpha: 0.08 })
-        .stroke({ color: PALETTE.emeraldBright, width: 2.2, alpha: 0.72 * aegisPulse });
+      const aegisAlpha = Math.floor(time * 5) % 2 === 0 ? 0.92 : 0.68;
+      const hexPts = drawHex(px, py, pl.radius + 13, -time * 0.6);
+      og.poly(hexPts, true).stroke({ color: PALETTE.obsidianDeep, width: 5, alpha: 0.72 });
+      og.poly(hexPts, true).stroke({ color: PALETTE.emeraldCore, width: 3, alpha: aegisAlpha });
+      og.poly(hexPts, true).stroke({ color: PALETTE.emeraldBright, width: 1.5, alpha: aegisAlpha });
     }
-
-    // Player body: faceted cyan/white diamond shard-weaver with directional visor
-    const blinkSkip = pl.invulnTimer > 0 && Math.floor(time * 24) % 2 === 0;
-    const bodyAlpha = blinkSkip ? 0.55 : 1;
-    const r = pl.radius;
-
-    // Outer wings / obsidian chassis (visual-only squash/stretch along aim axis)
-    const c = Math.cos(angle);
-    const s = Math.sin(angle);
-    const sx = this.playerScaleX;
-    const sy = this.playerScaleY;
-    const p0lx = r * 1.24 * sx;
-    const p0x = pl.x + p0lx * c;
-    const p0y = pl.y + p0lx * s;
-    const p1lx = PLAYER_WING_COS * r * 0.98 * sx;
-    const p1ly = PLAYER_WING_SIN * r * 0.98 * sy;
-    const p1x = pl.x + p1lx * c - p1ly * s;
-    const p1y = pl.y + p1lx * s + p1ly * c;
-    const p2lx = -r * 0.58 * sx;
-    const p2x = pl.x + p2lx * c;
-    const p2y = pl.y + p2lx * s;
-    const p3x = pl.x + p1lx * c + p1ly * s;
-    const p3y = pl.y + p1lx * s - p1ly * c;
-    g.poly([p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y], true)
-      .fill({ color: PALETTE.obsidianLight, alpha: 0.96 * bodyAlpha })
-      .stroke({ color: PALETTE.cyanBright, width: 2.4, alpha: bodyAlpha });
-
-    // Glowing inner crystal core
-    drawDiamond(g, pl.x, pl.y, r * 0.68 * ((sx + sy) * 0.5), angle);
-    g.fill({ color: PALETTE.cyanCore, alpha: 0.94 * bodyAlpha });
-
-    // Bright directional visor
-    const visorLx = r * 0.56 * sx;
-    drawDiamond(g, pl.x + visorLx * c, pl.y + visorLx * s, r * 0.3, angle);
-    g.fill({ color: PALETTE.white, alpha: bodyAlpha });
   }
 
   private drawProjectiles(projectiles: Projectile[]): void {
     const g = this.projGfx;
     g.clear();
 
-    for (let i = 0; i < projectiles.length; i += 1) {
-      const p = projectiles[i];
-      if (!p) continue;
+    const poolLen = this.projSprites.length;
+    for (let i = 0; i < poolLen; i += 1) {
+      const sp = this.projSprites[i];
+      if (!sp) continue;
+      const p = i < projectiles.length ? projectiles[i] : undefined;
+      if (!p) {
+        sp.visible = false;
+        continue;
+      }
+
       const speed = Math.hypot(p.vx, p.vy);
       const dx = speed > 0.01 ? p.vx / speed : 1;
       const dy = speed > 0.01 ? p.vy / speed : 0;
+      const ang = Math.atan2(dy, dx);
       const col = this.resolveColor(
         p.color,
         p.fromPlayer ? PALETTE.cyanBright : PALETTE.crimsonCore,
       );
 
+      let key: string;
       if (p.fromPlayer) {
-        const tailLen = p.isCrit ? 28 : 20;
-        // Luminous directional wake tail
-        g.moveTo(p.x, p.y)
-          .lineTo(p.x - dx * tailLen, p.y - dy * tailLen)
-          .stroke({ color: col, width: p.radius * 1.15, alpha: 0.42 });
-        g.moveTo(p.x, p.y)
-          .lineTo(p.x - dx * tailLen * 0.65, p.y - dy * tailLen * 0.65)
-          .stroke({ color: PALETTE.white, width: Math.max(2, p.radius * 0.45), alpha: 0.85 });
-
-        drawDiamond(g, p.x, p.y, p.radius * (p.isCrit ? 1.38 : 1.15), Math.atan2(dy, dx));
-        g.fill({ color: p.isCrit ? PALETTE.amberBright : col }).stroke({
-          color: PALETTE.white,
-          width: 1.4,
-        });
+        key = `proj_${p.element}`;
       } else {
-        // Enemy bullet: unmistakable dark obsidian rim + vibrant color + crisp white inner dot + wake tail
-        const tailLen = 18;
-        g.moveTo(p.x, p.y)
-          .lineTo(p.x - dx * tailLen, p.y - dy * tailLen)
-          .stroke({ color: col, width: p.radius * 0.9, alpha: 0.35 });
-        g.circle(p.x, p.y, p.radius + 2.2).fill({ color: PALETTE.obsidianDeep, alpha: 0.9 });
-        g.circle(p.x, p.y, p.radius).fill({ color: col, alpha: 0.96 });
-        g.circle(p.x + dx * 1.2, p.y + dy * 1.2, Math.max(2.2, p.radius * 0.42)).fill({
-          color: PALETTE.white,
-          alpha: 0.96,
+        key = p.radius >= 8 ? "proj_enemy_heavy" : "proj_enemy";
+      }
+      const tex = this.hasAtlas ? this.getAtlasTex(key) : null;
+
+      // Crisp pixel wake lines behind fast player shots & enemy shots
+      if (p.fromPlayer) {
+        const wakeSteps = p.isCrit ? 5 : 4;
+        for (let k = 1; k <= wakeSteps; k += 1) {
+          const dist = k * 6;
+          const tx = Math.round(p.x - dx * dist);
+          const ty = Math.round(p.y - dy * dist);
+          const sz = k <= 2 ? 4 : 2;
+          g.rect(tx - sz * 0.5, ty - sz * 0.5, sz, sz).fill({
+            color: k === 1 ? PALETTE.white : col,
+            alpha: 1 - k * 0.17,
+          });
+        }
+      } else {
+        const tx = Math.round(p.x - dx * 10);
+        const ty = Math.round(p.y - dy * 10);
+        g.rect(tx - 2, ty - 2, 4, 4).fill({ color: col, alpha: 0.65 });
+      }
+
+      if (tex) {
+        sp.texture = tex;
+        sp.position.set(Math.round(p.x), Math.round(p.y));
+        sp.rotation = ang;
+        sp.scale.set(p.fromPlayer && p.isCrit ? 2.4 : 2);
+        sp.tint = p.fromPlayer && p.isCrit ? PALETTE.amberBright : 0xffffff;
+        sp.visible = true;
+      } else {
+        sp.visible = false;
+        const rx = Math.round(p.x);
+        const ry = Math.round(p.y);
+        const half = Math.max(4, Math.round(p.radius));
+        g.rect(rx - half - 1, ry - half - 1, half * 2 + 2, half * 2 + 2).fill({
+          color: PALETTE.obsidianDeep,
         });
+        g.rect(rx - half, ry - half, half * 2, half * 2).fill({
+          color: p.fromPlayer && p.isCrit ? PALETTE.amberBright : col,
+        });
+        g.rect(rx - 2, ry - 2, 4, 4).fill({ color: PALETTE.white });
       }
     }
   }
@@ -3117,25 +3489,38 @@ export class PixiRenderer {
     const g = this.vfxGfx;
     g.clear();
 
-    // Afterimages
+    // Sprite dash afterimages (fallback to pixel silhouette rect if atlas missing)
     for (let i = 0; i < this.afterimages.length; i += 1) {
       const a = this.afterimages[i];
-      if (!a || !a.active) continue;
+      const sp = this.afterimageSprites[i];
+      if (!a || !a.active) {
+        if (sp) sp.visible = false;
+        continue;
+      }
       a.life -= dt;
       if (a.life <= 0) {
         a.active = false;
+        a.tex = null;
+        if (sp) sp.visible = false;
         continue;
       }
       const k = a.life / a.maxLife;
-      drawDiamond(g, a.x, a.y, 14 + (1 - k) * 4, a.angle);
-      g.fill({ color: a.color, alpha: 0.34 * k }).stroke({
-        color: PALETTE.white,
-        width: 1.2,
-        alpha: 0.25 * k,
-      });
+      if (sp && a.tex) {
+        sp.texture = a.tex;
+        sp.position.set(Math.round(a.x), Math.round(a.y));
+        sp.scale.set(a.facing * 2, 2);
+        sp.tint = a.color;
+        sp.alpha = 0.45 * k;
+        sp.visible = true;
+      } else {
+        if (sp) sp.visible = false;
+        const ax = Math.round(a.x);
+        const ay = Math.round(a.y);
+        g.rect(ax - 10, ay - 14, 20, 28).fill({ color: a.color, alpha: 0.36 * k });
+      }
     }
 
-    // Shockwave rings
+    // Shockwave rings (pixel-crisp strokes)
     for (let i = 0; i < this.shockwaves.length; i += 1) {
       const sw = this.shockwaves[i];
       if (!sw || !sw.active) continue;
@@ -3147,16 +3532,18 @@ export class PixiRenderer {
       sw.rotation += sw.spin * dt;
       const t = 1 - sw.life / sw.maxLife;
       const eased = 1 - (1 - t) * (1 - t) * (1 - t);
-      const r = Math.max(4, sw.maxRadius * eased);
+      const r = Math.max(4, Math.round(sw.maxRadius * eased));
       const strokeStyle = {
         color: sw.color,
-        width: Math.max(0.8, sw.width * (1 - t)),
+        width: Math.max(2, Math.round(sw.width * (1 - t))),
         alpha: (1 - t) * 0.85,
       };
       if (sw.sides === 6) {
-        g.poly(drawHex(sw.x, sw.y, r, sw.rotation), true).stroke(strokeStyle);
+        g.poly(drawHex(Math.round(sw.x), Math.round(sw.y), r, sw.rotation), true).stroke(
+          strokeStyle,
+        );
       } else {
-        g.circle(sw.x, sw.y, r).stroke(strokeStyle);
+        g.circle(Math.round(sw.x), Math.round(sw.y), r).stroke(strokeStyle);
       }
     }
 
@@ -3170,15 +3557,15 @@ export class PixiRenderer {
         continue;
       }
       const k = arc.life / arc.maxLife;
-      const mx = (arc.x1 + arc.x2) * 0.5 + Math.sin(arc.seed + k * 20) * 14;
-      const my = (arc.y1 + arc.y2) * 0.5 + Math.cos(arc.seed + k * 20) * 14;
-      g.moveTo(arc.x1, arc.y1)
+      const mx = Math.round((arc.x1 + arc.x2) * 0.5 + Math.sin(arc.seed + k * 20) * 14);
+      const my = Math.round((arc.y1 + arc.y2) * 0.5 + Math.cos(arc.seed + k * 20) * 14);
+      g.moveTo(Math.round(arc.x1), Math.round(arc.y1))
         .lineTo(mx, my)
-        .lineTo(arc.x2, arc.y2)
-        .stroke({ color: arc.color, width: 2.4 * k, alpha: 0.9 * k });
+        .lineTo(Math.round(arc.x2), Math.round(arc.y2))
+        .stroke({ color: arc.color, width: Math.max(2, Math.round(3 * k)), alpha: 0.92 * k });
     }
 
-    // Particles (gentle slowdown feel in slow-mo while still sparkling!)
+    // Chunky crisp pixel square particles (no soft circles)
     const pDt = dt * lerp(0.45, 1.0, timeScale);
     for (let i = 0; i < this.particles.length; i += 1) {
       const p = this.particles[i];
@@ -3192,21 +3579,23 @@ export class PixiRenderer {
       p.y += p.vy * pDt;
       p.vx *= 0.92;
       p.vy *= 0.92;
-      p.angle += p.spin * pDt;
       const k = p.life / p.maxLife;
-      const s = p.size * (0.4 + 0.6 * k);
-      if (p.shape === "diamond") {
-        drawDiamond(g, p.x, p.y, s, p.angle);
-        g.fill({ color: p.color, alpha: 0.95 * k });
-      } else if (p.shape === "spark") {
-        const len = s * 2.4;
-        const dx = Math.cos(p.angle) * len;
-        const dy = Math.sin(p.angle) * len;
-        g.moveTo(p.x - dx, p.y - dy)
-          .lineTo(p.x + dx, p.y + dy)
-          .stroke({ color: p.color, width: Math.max(1, s * 0.45), alpha: 0.92 * k });
+      const sz = Math.max(2, Math.round((p.size * (0.4 + 0.6 * k)) / 2) * 2);
+      const px = Math.round(p.x - sz * 0.5);
+      const py = Math.round(p.y - sz * 0.5);
+      const alpha = k > 0.3 ? 0.95 : 0.6;
+      if (p.shape === "spark") {
+        // Chunky pixel spark core with Cream hot dot
+        g.rect(px - 1, py - 1, sz + 2, sz + 2).fill({ color: PALETTE.obsidianDeep, alpha });
+        g.rect(px, py, sz, sz).fill({ color: p.color, alpha });
+        if (sz >= 4) {
+          g.rect(px + 1, py + 1, 2, 2).fill({ color: PALETTE.white, alpha });
+        }
       } else {
-        g.circle(p.x, p.y, s).fill({ color: p.color, alpha: 0.85 * k });
+        g.rect(px, py, sz, sz).fill({ color: p.color, alpha });
+        if (sz >= 6) {
+          g.rect(px, py, 2, 2).fill({ color: PALETTE.white, alpha: alpha * 0.8 });
+        }
       }
     }
   }
@@ -3235,10 +3624,10 @@ export class PixiRenderer {
       }
       const progress = 1 - ft.life / ft.maxLife;
       ft.y += ft.vy * dt * (1 - progress * 0.55);
-      ft.node.position.set(ft.x, ft.y);
+      ft.node.position.set(Math.round(ft.x), Math.round(ft.y));
       // Ease-out pop scale overshoot
       const pop =
-        progress < 0.16 ? lerp(1.38, 1.0, progress / 0.16) : 1.0 - (progress - 0.16) * 0.18;
+        progress < 0.16 ? lerp(1.32, 1.0, progress / 0.16) : 1.0 - (progress - 0.16) * 0.16;
       ft.node.scale.set(ft.baseScale * pop);
       ft.node.alpha = progress > 0.65 ? (1 - progress) / 0.35 : 1;
     }
@@ -3264,7 +3653,7 @@ export class PixiRenderer {
       ? clamp(1 - (this.smoothTimeScale - TIME_SCALE_SLOW) / 0.95, 0, 1)
       : 0;
 
-    // Seamless feathered kinetic time-dilation edge vignette (no hard vertical/horizontal seams!)
+    // Stepped pixel time-dilation edge frame
     if (inCombat) {
       const edgeColor =
         this.snapPulseAmber > 0.05
@@ -3273,20 +3662,18 @@ export class PixiRenderer {
       const edgeAlpha = slowBlend * 0.16 + this.snapPulseAmber * 0.24 + this.snapPulseCyan * 0.18;
 
       if (edgeAlpha > 0.01) {
-        const bands = 10;
-        const maxDepth = Math.min(w, h) * 0.16;
+        const bands = 6;
+        const maxDepth = Math.min(w, h) * 0.12;
         for (let b = 0; b < bands; b += 1) {
           const t0 = b / bands;
           const t1 = (b + 1) / bands;
           const falloff = (1 - t0) * (1 - t0);
-          const bandAlpha = edgeAlpha * falloff * 0.16;
-          const d0 = maxDepth * t0;
-          const thick = Math.max(1, maxDepth * (t1 - t0) + 1);
+          const bandAlpha = edgeAlpha * falloff * 0.2;
+          const d0 = Math.round(maxDepth * t0);
+          const thick = Math.max(2, Math.round(maxDepth * (t1 - t0)) + 1);
 
-          // Top & bottom full-width seamless bands
           g.rect(0, d0, w, thick).fill({ color: edgeColor, alpha: bandAlpha });
           g.rect(0, h - d0 - thick, w, thick).fill({ color: edgeColor, alpha: bandAlpha });
-          // Left & right full-height seamless bands
           g.rect(d0, 0, thick, h).fill({ color: edgeColor, alpha: bandAlpha * 0.9 });
           g.rect(w - d0 - thick, 0, thick, h).fill({ color: edgeColor, alpha: bandAlpha * 0.9 });
         }
@@ -3298,16 +3685,17 @@ export class PixiRenderer {
       }
     }
 
-    // Suspended drifting dust motes (slow & crystalline in 0.05 slow-mo)
+    // Suspended square pixel dust motes (slow & crystalline in 0.05 slow-mo)
     const moteSpeed = inCombat ? lerp(0.16, 1.15, this.smoothTimeScale) : 0.4;
     for (let i = 0; i < this.dustMotes.length; i += 1) {
       const m = this.dustMotes[i];
       if (!m) continue;
       m.xNorm = (m.xNorm + m.vx * dt * moteSpeed + 1) % 1;
       m.yNorm = (m.yNorm + m.vy * dt * moteSpeed + 1) % 1;
-      const twinkle = 0.45 + 0.55 * Math.sin(time * 2.2 + m.phase);
-      const baseAlpha = inCombat ? lerp(0.28, 0.08, this.smoothTimeScale) : 0.18;
-      g.circle(m.xNorm * w, m.yNorm * h, m.radius).fill({
+      const twinkle = Math.floor(time * 2.5 + m.phase) % 2 === 0 ? 1 : 0.48;
+      const baseAlpha = inCombat ? lerp(0.3, 0.1, this.smoothTimeScale) : 0.22;
+      const sz = Math.max(2, Math.round(m.radius));
+      g.rect(Math.round(m.xNorm * w), Math.round(m.yNorm * h), sz, sz).fill({
         color: m.isAmber ? PALETTE.amberBright : PALETTE.cyanBright,
         alpha: baseAlpha * twinkle,
       });
@@ -3330,7 +3718,7 @@ export class PixiRenderer {
       const r1 = r0 + maxR * st.length;
       g.moveTo(cx + Math.cos(st.angle) * r0, cy + Math.sin(st.angle) * r0)
         .lineTo(cx + Math.cos(st.angle) * r1, cy + Math.sin(st.angle) * r1)
-        .stroke({ color: st.color, width: 2 * k, alpha: 0.55 * k });
+        .stroke({ color: st.color, width: Math.max(2, Math.round(3 * k)), alpha: 0.58 * k });
     }
 
     // Subtle peak flash accent (hit-stop / player hurt / boss phase)
@@ -3338,44 +3726,45 @@ export class PixiRenderer {
       g.rect(0, 0, w, h).fill({ color: this.flashColor, alpha: this.flashAlpha });
     }
 
-    // Crisp un-shaken geometric aim reticle in combat
+    // Crisp un-shaken pixel crosshair aim reticle in combat
     if (inCombat) {
-      const rx = this.fitOffsetX + aimWorldX * this.fitScale;
-      const ry = this.fitOffsetY + aimWorldY * this.fitScale;
+      const rx = Math.round(this.fitOffsetX + aimWorldX * this.fitScale);
+      const ry = Math.round(this.fitOffsetY + aimWorldY * this.fitScale);
       const col =
         selectedSlot !== null
           ? (SLOT_COLORS[selectedSlot % SLOT_COLORS.length] ?? PALETTE.cyanBright)
           : slowBlend > 0.5
             ? PALETTE.cyanBright
             : PALETTE.amberBright;
-      const size = selectedSlot !== null ? 13 : 10;
+      const gap = selectedSlot !== null ? 7 : 5;
+      const arm = selectedSlot !== null ? 8 : 6;
 
-      // Outer pulsing slow-mo tactical ring
+      // Optional pulsing pixel corner brackets in slow-mo or card aim mode
       if (slowBlend > 0.35 || selectedSlot !== null) {
-        const pulseR = size + 6 + Math.sin(time * 5.2) * 2.2;
-        rg.circle(rx, ry, pulseR).stroke({
-          color: col,
-          width: 1.2,
-          alpha: (selectedSlot !== null ? 0.55 : slowBlend * 0.38) * 0.85,
-        });
+        const b = gap + arm + 3 + (Math.floor(time * 4) % 2) * 2;
+        rg.rect(rx - b, ry - b, 5, 2).fill({ color: col, alpha: 0.72 });
+        rg.rect(rx - b, ry - b, 2, 5).fill({ color: col, alpha: 0.72 });
+        rg.rect(rx + b - 5, ry - b, 5, 2).fill({ color: col, alpha: 0.72 });
+        rg.rect(rx + b - 2, ry - b, 2, 5).fill({ color: col, alpha: 0.72 });
+        rg.rect(rx - b, ry + b - 2, 5, 2).fill({ color: col, alpha: 0.72 });
+        rg.rect(rx - b, ry + b - 5, 2, 5).fill({ color: col, alpha: 0.72 });
+        rg.rect(rx + b - 5, ry + b - 2, 5, 2).fill({ color: col, alpha: 0.72 });
+        rg.rect(rx + b - 2, ry + b - 5, 2, 5).fill({ color: col, alpha: 0.72 });
       }
 
-      // Crisp geometric reticle ticks
-      rg.circle(rx, ry, size + 2).stroke({ color: PALETTE.obsidianDeep, width: 2.6, alpha: 0.65 });
-      rg.circle(rx, ry, size).stroke({ color: col, width: 1.8, alpha: 0.94 });
-      rg.moveTo(rx - size - 7, ry)
-        .lineTo(rx - size + 3, ry)
-        .stroke({ color: col, width: 1.8 });
-      rg.moveTo(rx + size - 3, ry)
-        .lineTo(rx + size + 7, ry)
-        .stroke({ color: col, width: 1.8 });
-      rg.moveTo(rx, ry - size - 7)
-        .lineTo(rx, ry - size + 3)
-        .stroke({ color: col, width: 1.8 });
-      rg.moveTo(rx, ry + size - 3)
-        .lineTo(rx, ry + size + 7)
-        .stroke({ color: col, width: 1.8 });
-      rg.circle(rx, ry, 2.2).fill({ color: PALETTE.white, alpha: 1 });
+      // Ink-backed chunky cardinal pixel ticks
+      const drawTick = (tx: number, ty: number, tw: number, th: number): void => {
+        rg.rect(tx - 1, ty - 1, tw + 2, th + 2).fill({ color: PALETTE.obsidianDeep });
+        rg.rect(tx, ty, tw, th).fill({ color: col });
+      };
+      drawTick(rx - gap - arm, ry - 1, arm, 2);
+      drawTick(rx + gap, ry - 1, arm, 2);
+      drawTick(rx - 1, ry - gap - arm, 2, arm);
+      drawTick(rx - 1, ry + gap, 2, arm);
+
+      // Ink-framed Cream center pixel dot
+      rg.rect(rx - 3, ry - 3, 6, 6).fill({ color: PALETTE.obsidianDeep });
+      rg.rect(rx - 2, ry - 2, 4, 4).fill({ color: PALETTE.white });
     }
   }
 
@@ -3389,6 +3778,8 @@ export class PixiRenderer {
     this.hexColorCache.clear();
     this.worldRoot.filters = null;
     this.postFxActive = false;
+    this.lastArenaRef = null;
+    this.lastArenaElapsed = -1;
 
     if (this.postFilter) {
       try {
@@ -3401,9 +3792,10 @@ export class PixiRenderer {
 
     if (this.app) {
       try {
+        // Leave Assets-managed atlas textures intact while destroying all display nodes cleanly
         this.app.destroy(
           { removeView: true, releaseGlobalResources: true },
-          { children: true, texture: true, textureSource: true },
+          { children: true, texture: false, textureSource: false },
         );
       } catch {
         // Ignore teardown errors during HMR or headless shutdown
@@ -3411,27 +3803,22 @@ export class PixiRenderer {
       this.app = null;
     }
 
-    // Explicitly release offscreen radial-gradient textures if still allocated
-    for (const tex of [
-      this.glowTexSlate,
-      this.glowTexCyan,
-      this.glowTexAmber,
-      this.glowTexViolet,
-    ]) {
-      if (tex && !tex.destroyed) {
-        tex.destroy(true);
-      }
-    }
-    this.glowTexSlate = null;
-    this.glowTexCyan = null;
-    this.glowTexAmber = null;
-    this.glowTexViolet = null;
-    this.bgGlowCenter = null;
-    this.bgGlowCyan = null;
-    this.bgGlowAmber = null;
-    this.titleHaloCyan = null;
-    this.titleHaloAmber = null;
-    this.cornerSprites.length = 0;
+    this.atlasTextures = {};
+    this.hasAtlas = false;
+    this.arenaTileSprites.length = 0;
+    this.decalSprites.length = 0;
+    this.decalCursor = 0;
+    this.pillarSprites.length = 0;
+    this.pickupSprites.length = 0;
+    this.enemySprites.length = 0;
+    this.projSprites.length = 0;
+    this.afterimageSprites.length = 0;
+    this.titleTileSprites.length = 0;
+    this.titleEmbers.length = 0;
+    this.titleTorchLeft = null;
+    this.titleTorchRight = null;
+    this.titlePilotSprite = null;
+    this.playerSprite = null;
     this.floatingTexts.length = 0;
   }
 }

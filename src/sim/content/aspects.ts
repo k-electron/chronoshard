@@ -10,48 +10,45 @@ import type {
 export const ASPECTS: Record<AspectId, AspectDef> = {
   chronomancer: {
     id: "chronomancer",
-    name: "Chronomancer",
-    title: "Weaver of Fractured Seconds",
-    description:
-      "Balanced time-dilation specialist with piercing shard bolts, high Flux flow, and a Chrono Quartz starter relic.",
+    name: "Watchmaker",
+    title: "Stop-time sidearm",
+    description: "Sharp bolts, quick reloads, steady charge. Starts with a Pocket Watch.",
     unlockCost: 0,
     starterHp: 82,
     starterMaxFlux: 100,
     starterFluxRegen: 20,
     starterSpeed: 285,
     starterRelicId: "chrono_quartz",
-    color: "#38bdf8",
-    accentColor: "#67e8f9",
+    color: "#4ec5d4",
+    accentColor: "#a6f0f0",
   },
   pyroclast: {
     id: "pyroclast",
-    name: "Pyroclast",
-    title: "Herald of the Molten Dial",
-    description:
-      "Glass-cannon burner that stacks Scorch across crowds and detonates mines with a Cinder Core starter relic.",
+    name: "Stoker",
+    title: "Furnace & coal traps",
+    description: "Runs hot, dies quick. Stacks Burn and blows rooms up with a Coal Brick.",
     unlockCost: 120,
     starterHp: 74,
     starterMaxFlux: 105,
     starterFluxRegen: 22,
     starterSpeed: 295,
     starterRelicId: "cinder_core",
-    color: "#f97316",
-    accentColor: "#fbbf24",
+    color: "#e05828",
+    accentColor: "#fae166",
   },
   aegis: {
     id: "aegis",
-    name: "Aegis Warden",
-    title: "Bulwark of Still Glass",
-    description:
-      "High-durability brawler that fortifies thick Aegis shields and punishes foes up close with a Bastion Anvil relic.",
+    name: "Ironclad",
+    title: "Riot plate & shield bash",
+    description: "Thick armor, heavy shoves, close-range brawls. Starts with a Bench Anvil.",
     unlockCost: 180,
     starterHp: 104,
     starterMaxFlux: 95,
     starterFluxRegen: 19,
     starterSpeed: 270,
     starterRelicId: "bastion_anvil",
-    color: "#34d399",
-    accentColor: "#a7f3d0",
+    color: "#48a842",
+    accentColor: "#9de66e",
   },
 };
 
@@ -62,8 +59,8 @@ export const ASPECT_LOADOUTS: Record<AspectId, Record<AspectLoadoutId, AspectLoa
     standard: {
       id: "standard",
       aspect: "chronomancer",
-      name: "Timeweaver",
-      subtitle: "Piercing bolts & Flux flow · Chrono Quartz",
+      name: "Tick-Gunner",
+      subtitle: "Piercing bolts & quick cells · Pocket Watch",
       unlockCost: 0,
       starterDeckIds: [
         "shard_bolt",
@@ -80,8 +77,8 @@ export const ASPECT_LOADOUTS: Record<AspectId, Record<AspectLoadoutId, AspectLoa
     alternate: {
       id: "alternate",
       aspect: "chronomancer",
-      name: "Rift Sniper",
-      subtitle: "Stasis → Shatter combos · Reaction Lens",
+      name: "Cold Sniper",
+      subtitle: "Freeze then shatter · Split Lens",
       unlockCost: 80,
       starterDeckIds: [
         "shard_bolt",
@@ -100,8 +97,8 @@ export const ASPECT_LOADOUTS: Record<AspectId, Record<AspectLoadoutId, AspectLoa
     standard: {
       id: "standard",
       aspect: "pyroclast",
-      name: "Embercaster",
-      subtitle: "Scorch volleys & sustain · Cinder Core",
+      name: "Ash-Slinger",
+      subtitle: "Hot shot & coal vents · Coal Brick",
       unlockCost: 0,
       starterDeckIds: [
         "cinder_shot",
@@ -119,7 +116,7 @@ export const ASPECT_LOADOUTS: Record<AspectId, Record<AspectLoadoutId, AspectLoa
       id: "alternate",
       aspect: "pyroclast",
       name: "Slag Trapper",
-      subtitle: "Pyre Mines & Meltdown traps · Blast Mirror",
+      subtitle: "Coal mines & blast traps · Tin Mirror",
       unlockCost: 90,
       starterDeckIds: [
         "cinder_shot",
@@ -138,8 +135,8 @@ export const ASPECT_LOADOUTS: Record<AspectId, Record<AspectLoadoutId, AspectLoa
     standard: {
       id: "standard",
       aspect: "aegis",
-      name: "Bastion",
-      subtitle: "Heavy shield walls & slams · Bastion Anvil",
+      name: "Riot Plate",
+      subtitle: "Shield walls & bashes · Bench Anvil",
       unlockCost: 0,
       starterDeckIds: [
         "shield_slam",
@@ -156,8 +153,8 @@ export const ASPECT_LOADOUTS: Record<AspectId, Record<AspectLoadoutId, AspectLoa
     alternate: {
       id: "alternate",
       aspect: "aegis",
-      name: "Kinetic Striker",
-      subtitle: "Dash-charge & multi-hit · Phase Greaves",
+      name: "Rammer",
+      subtitle: "Dash-charge & fast darts · Spring Boots",
       unlockCost: 90,
       starterDeckIds: [
         "aegis_dart",
@@ -179,8 +176,8 @@ export const LOADOUT_ORDER: readonly AspectLoadoutId[] = ["standard", "alternate
 export const SANCTUM_UPGRADES: Record<SanctumUpgradeId, SanctumUpgradeDef> = {
   vitality: {
     id: "vitality",
-    name: "Glass Vitality",
-    description: "Start every run with bonus Max HP.",
+    name: "Plate Armor",
+    description: "Start every run with extra Max HP.",
     maxLevel: 5,
     baseCost: 35,
     costStep: 35,
@@ -190,8 +187,8 @@ export const SANCTUM_UPGRADES: Record<SanctumUpgradeId, SanctumUpgradeDef> = {
   },
   flux_well: {
     id: "flux_well",
-    name: "Flux Reservoir",
-    description: "Increase starting Max Flux and regen.",
+    name: "Cell Capacity",
+    description: "Higher Max Flux and faster recharge.",
     maxLevel: 5,
     baseCost: 40,
     costStep: 40,
@@ -201,8 +198,8 @@ export const SANCTUM_UPGRADES: Record<SanctumUpgradeId, SanctumUpgradeDef> = {
   },
   prism_edge: {
     id: "prism_edge",
-    name: "Prism Edge",
-    description: "Increase all card base damage.",
+    name: "Heavy Barrels",
+    description: "More base punch on every card.",
     maxLevel: 5,
     baseCost: 50,
     costStep: 45,
@@ -212,8 +209,8 @@ export const SANCTUM_UPGRADES: Record<SanctumUpgradeId, SanctumUpgradeDef> = {
   },
   swift_step: {
     id: "swift_step",
-    name: "Swift Step",
-    description: "Increase movement speed during active time.",
+    name: "Spring Boots",
+    description: "Move faster while the clock ticks.",
     maxLevel: 5,
     baseCost: 35,
     costStep: 35,
@@ -223,8 +220,8 @@ export const SANCTUM_UPGRADES: Record<SanctumUpgradeId, SanctumUpgradeDef> = {
   },
   fortune: {
     id: "fortune",
-    name: "Gilded Pendulum",
-    description: "Gain extra Gold from every combat and reward.",
+    name: "Brass Magnet",
+    description: "Scavenge extra Gold after each room.",
     maxLevel: 5,
     baseCost: 40,
     costStep: 40,
@@ -234,13 +231,13 @@ export const SANCTUM_UPGRADES: Record<SanctumUpgradeId, SanctumUpgradeDef> = {
   },
   chronodust_gain: {
     id: "chronodust_gain",
-    name: "Dust Collector",
-    description: "Earn more Chronodust at the end of each run.",
+    name: "Cog Salvage",
+    description: "Haul more Cogs at run end.",
     maxLevel: 5,
     baseCost: 60,
     costStep: 50,
     valuePerLevel: 15,
-    unit: "% Dust",
+    unit: "% Cogs",
     icon: "✦",
   },
 };

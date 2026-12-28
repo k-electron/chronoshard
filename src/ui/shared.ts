@@ -8,6 +8,7 @@ import type {
   RelicInstance,
   RelicRarity,
 } from "../sim/types.js";
+import { renderCardArtHtml, renderElementIconHtml, renderRelicIconHtml } from "./pixelIcons.js";
 
 export function escapeHtml(raw: string): string {
   return raw
@@ -26,33 +27,39 @@ export function formatDuration(ms: number): string {
 }
 
 export const ELEMENT_META: Record<ElementType, { label: string; symbol: string; color: string }> = {
-  chrono: { label: "Chrono", symbol: "◈", color: "#38bdf8" },
-  pyro: { label: "Pyro", symbol: "▲", color: "#f97316" },
-  aegis: { label: "Aegis", symbol: "⬡", color: "#34d399" },
-  kinetic: { label: "Kinetic", symbol: "◆", color: "#e2e8f0" },
+  chrono: { label: "CLOCK", symbol: "◷", color: "#4ec5d4" },
+  pyro: { label: "FIRE", symbol: "▲", color: "#e05828" },
+  aegis: { label: "IRON", symbol: "■", color: "#48a842" },
+  kinetic: { label: "FORCE", symbol: "◆", color: "#fae166" },
+};
+
+export const STATUS_LABEL: Record<string, string> = {
+  fracture: "CRACK",
+  scorch: "BURN",
+  stasis: "FREEZE",
 };
 
 export const RARITY_COLOR: Record<RelicRarity, string> = {
-  common: "#94a3b8",
-  rare: "#38bdf8",
-  mythic: "#fbbf24",
+  common: "#e8e0cf",
+  rare: "#4ec5d4",
+  mythic: "#fae166",
 };
 
 export const NODE_META: Record<MapNodeType, { icon: string; label: string; desc: string }> = {
-  combat: { icon: "⚔", label: "Battle", desc: "Standard encounter — earn Gold & draft a card." },
+  combat: { icon: "⚔", label: "Room", desc: "Clear the room for Gold & a card draft." },
   elite: {
     icon: "☠",
     label: "Elite",
-    desc: "Dangerous foe — drops a Relic, extra Gold, and rare cards.",
+    desc: "Tough fight — drops Gear, extra Gold, and rare cards.",
   },
   forge: {
     icon: "⚒",
-    label: "Forge",
-    desc: "Heal 25% HP and perform 2 upgrades, purges, or relic rerolls.",
+    label: "Bench",
+    desc: "Heal 25% HP and get 2 upgrades, purges, or Gear rerolls.",
   },
-  vault: { icon: "✧", label: "Vault", desc: "Claim 1 of 3 high-tier Prism Relics." },
-  event: { icon: "?", label: "Anomaly", desc: "Encounter a mysterious risk/reward choice." },
-  boss: { icon: "❖", label: "Boss", desc: "Act guardian — defeat to advance or win the run." },
+  vault: { icon: "✧", label: "Vault", desc: "Claim 1 of 3 high-tier Gear pieces." },
+  event: { icon: "?", label: "Event", desc: "Quick risk/reward choice." },
+  boss: { icon: "❖", label: "Boss", desc: "Act boss — defeat to advance or win." },
 };
 
 export function getCardSummaryStat(stats: CardStats): string {
@@ -74,7 +81,7 @@ export function getCardDescription(def: CardDef, upgraded: boolean): string {
 
 export function renderRelicRackHtml(relics: readonly RelicInstance[]): string {
   if (relics.length === 0) {
-    return `<span class="relic-rack-empty">No Prism Relics</span>`;
+    return `<span class="relic-rack-empty">No Gear Equipped</span>`;
   }
   return relics
     .map((relic, idx) => {
@@ -92,7 +99,7 @@ export function renderRelicRackHtml(relics: readonly RelicInstance[]): string {
           role="note"
           aria-label="${escapeHtml(def.name)} (${relic.rarity}): ${escapeHtml(def.description)}"
         >
-          <span aria-hidden="true">${escapeHtml(def.icon)}</span>
+          ${renderRelicIconHtml(relic.defId, 2)}
           <span class="relic-order-idx">${idx + 1}</span>
           <div class="relic-tooltip">
             <div class="relic-tooltip-head">
@@ -128,7 +135,7 @@ export function renderReorderRelicStripHtml(relics: readonly RelicInstance[]): s
             aria-label="Move ${escapeHtml(def.name)} left"
             ${!canReorder || idx === 0 ? "disabled" : ""}
           >◀</button>
-          <span aria-hidden="true">${escapeHtml(def.icon)}</span>
+          ${renderRelicIconHtml(relic.defId, 1)}
           <span>${escapeHtml(def.name)}</span>
           <button
             type="button"
@@ -146,8 +153,8 @@ export function renderReorderRelicStripHtml(relics: readonly RelicInstance[]): s
 
   return `
     <div class="relic-reorder-strip">
-      <span class="relic-strip-label">Relic Cascade Order (L→R)</span>
-      <div class="relic-strip-list">${items || `<span class="relic-rack-empty">None equipped</span>`}</div>
+      <span class="relic-strip-label">Gear Order (L→R)</span>
+      <div class="relic-strip-list">${items || `<span class="relic-rack-empty">No Gear Equipped</span>`}</div>
     </div>
   `;
 }
@@ -173,9 +180,10 @@ export function renderOfferCardHtml(card: CardInstance, action: string, disabled
         <h3 class="offer-card-title">${escapeHtml(def.name)}${card.upgraded ? "+" : ""}</h3>
         <span class="card-cost tabular">${stats.cost}</span>
       </div>
+      <div class="card-art-frame">${renderCardArtHtml(card.defId, 2)}</div>
       <p class="offer-card-desc">${escapeHtml(desc)}</p>
       <div class="offer-card-meta">
-        <span class="card-elem-tag" style="color:${elem.color}">${elem.symbol} ${elem.label}</span>
+        <span class="card-elem-tag" style="color:${elem.color}">${renderElementIconHtml(def.element, 2)} ${elem.label}</span>
         <span class="card-stat-chip">${escapeHtml(statLabel)}</span>
       </div>
     </button>

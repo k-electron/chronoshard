@@ -8,39 +8,36 @@ import {
   getRelicDef,
 } from "../sim/index.js";
 import type { ElementType, EnemyArchetypeId, RelicTrigger } from "../sim/types.js";
-import { ELEMENT_META, RARITY_COLOR, escapeHtml, getCardSummaryStat } from "./shared.js";
+import { renderCardArtHtml, renderElementIconHtml, renderRelicIconHtml } from "./pixelIcons.js";
+import {
+  ELEMENT_META,
+  RARITY_COLOR,
+  STATUS_LABEL,
+  escapeHtml,
+  getCardSummaryStat,
+} from "./shared.js";
 
 export type CodexTab = "mechanics" | "cards" | "relics" | "bestiary";
 export type CodexElementFilter = "all" | ElementType;
 export type CodexRelicFilter = "all" | "base" | "addMult" | "xMult" | "triggers";
 
 const ENEMY_COUNTER_TIPS: Record<EnemyArchetypeId, string> = {
-  acolyte: "Step sideways or Phase Dash through the 3-orb volley to harvest +10 Flux from Grazing.",
-  sniper:
-    "Keep moving when the violet laser sight locks (last 35% of telegraph), then dash laterally.",
-  charger:
-    "Bait the red charge lane near a pillar or sidestep at the last beat to punish recovery.",
-  mortar:
-    "Walk outside the growing blast ring before it fills white; slow-mo makes spacing effortless.",
-  prism: "High HP flanker — inflict Fracture first, then burst with a Meltdown or Prism Lance.",
-  stalker:
-    "Fast dasher; drop a Stasis Snare or Pyre Mine between you and the Stalker to lock it down.",
-  weaver: "Strafe smoothly around wide spiral volleys and farm massive Graze Combo stacks.",
-  leech: "Aggressive mid-range cone attacker; raise Aegis to trigger Reprisal knockback pulses.",
-  bulwark:
-    "Flank or Phase Dash behind its directional emerald front shield, or bypass it with AoE blasts and elemental reactions.",
-  splitter:
-    "Splits into 2 nimble Shardlings on death — save an AoE sweep or kite back before finishing it.",
-  conduit:
-    "Interrupt or burst down before its summon telegraph finishes spawning up to 2 Shardlings.",
-  shardling:
-    "Fast, fragile melee crystal dart — clear packs quickly with wide sweeps or piercing bolts.",
-  boss_archon:
-    "Take cover behind pillars to block sweeping lasers; Phase 2 restores shattered crystal cover.",
-  boss_colossus:
-    "Destroy glowing Heat Vents to strip slag armor and rupture shield/HP, and dodge molten lava pools.",
+  acolyte: "Step sideways or Dash past the 3-orb volley to snag +10 Flux from Grazing.",
+  sniper: "Keep moving when the laser sight locks (last 35% of windup), then dash sideways.",
+  charger: "Bait the red charge lane near a pillar or sidestep late to punish recovery.",
+  mortar: "Walk outside the growing blast ring before it flashes white; slow-mo makes it easy.",
+  prism: "Tough flanker — land Crack first, then finish with Meltdown or a heavy Force shot.",
+  stalker: "Fast rusher; drop a Freeze Trap or Coal Mine between you and the Razor-Hound.",
+  weaver: "Strafe smoothly around wide spiral volleys to stack easy Graze combos.",
+  leech: "Mid-range cone attacker; raise Shield to trigger a knockback counter blast.",
+  bulwark: "Dash behind its green front shield, or bypass it with AoE blasts and combos.",
+  splitter: "Splits into 2 fast Scrap-Imps on death — save a wide sweep or kite back first.",
+  conduit: "Burst it down before its windup finishes spawning 2 Scrap-Imps.",
+  shardling: "Fast, fragile melee dart — clear packs quickly with wide sweeps or piercing shots.",
+  boss_archon: "Duck behind pillars to block sweeping beams; Phase 2 rebuilds broken cover blocks.",
+  boss_colossus: "Break glowing Heat Vents to strip armor and HP, and stay off molten pools.",
   boss_singularity:
-    "Dash out of violet Gravity Wells and avoid golden Chrono Warp fields that raise your slow-mo floor.",
+    "Dash out of violet Gravity Wells and golden Warp fields that speed up slow-mo.",
 };
 
 const TRIGGER_LABELS: Record<RelicTrigger, string> = {
@@ -51,7 +48,7 @@ const TRIGGER_LABELS: Record<RelicTrigger, string> = {
   onDash: "On Dash",
   onKill: "On Kill",
   onCast: "On Cast",
-  onReaction: "On Reaction",
+  onReaction: "On Combo",
 };
 
 const MECHANIC_CARDS: readonly {
@@ -62,60 +59,60 @@ const MECHANIC_CARDS: readonly {
   readonly body: string;
 }[] = [
   {
-    icon: "⧖",
+    icon: "◷",
     badge: "CORE",
-    title: "Kinetic Time Dilation",
-    accent: "#38bdf8",
-    body: "Time crawls at <strong>5%</strong> while you stand still and aim, then snaps to <strong>100%</strong> when you move (WASD), Dash (Space), or cast. Pause inside bullet storms to read telegraphs and line up multi-shot cards.",
+    title: "Stop-Time Movement",
+    accent: "#4ec5d4",
+    body: "Time crawls at <strong>5%</strong> while you stand still and aim, then snaps to <strong>100%</strong> when you move (WASD), Dash (Space), or fire. Stop inside bullet storms to read telegraphs and line up shots.",
   },
   {
-    icon: "◈",
+    icon: "⚡",
     badge: "1–4 · R",
-    title: "Flux Energy & Hand Cycling",
-    accent: "#22d3ee",
-    body: "Cast cards from your 4-card hand using <strong>Flux</strong> (regenerates even in slow-mo). Stuck with the wrong elements? Press <strong>R</strong> (or click Cycle) to spend <strong>15 Flux</strong> (20 at A7+) and draw a fresh 4-card hand (4s cooldown).",
+    title: "Flux & Hand Cycling",
+    accent: "#4ec5d4",
+    body: "Play cards from your 4-card hand with <strong>Flux</strong> (refills even in slow-mo). Bad draw? Press <strong>R</strong> (or click Cycle) to spend <strong>15 Flux</strong> (20 at A7+) for 4 fresh cards (4s cooldown).",
   },
   {
     icon: "»",
     badge: "SPACE",
-    title: "Phase Dash & Graze",
-    accent: "#67e8f9",
-    body: "Phase Dash grants invulnerability frames. Passing near an enemy bullet (inside your cyan aura ring) without getting hit triggers <strong>GRAZE</strong>: <strong>+10 Flux</strong>, <strong>+1 Combo</strong>, and relic triggers.",
+    title: "Dash & Graze",
+    accent: "#fae166",
+    body: "Dash grants brief i-frames. Skimming past enemy bullets inside your ring without taking a hit triggers <strong>GRAZE</strong>: <strong>+10 Flux</strong>, <strong>+1 Combo</strong>, and Gear triggers.",
   },
   {
-    icon: "⬡",
+    icon: "■",
     badge: "DEFENSE",
-    title: "Aegis Shield & Reprisal",
-    accent: "#34d399",
-    body: "Aegis absorbs incoming hits before HP. Fully absorbing a hit with Aegis triggers <strong>REPRISAL</strong> — an emerald 135px counter-shockwave that blasts nearby enemies back and triggers <em>On Reaction</em> relics.",
+    title: "Iron Shield & Counter",
+    accent: "#48a842",
+    body: "Shield blocks damage before HP. Absorbing a full hit with Shield fires a <strong>COUNTER</strong> — a green 135px blast that knocks enemies back and triggers <em>On Combo</em> Gear.",
   },
   {
-    icon: "✹",
+    icon: "▲",
     badge: "COMBOS",
-    title: "Statuses & Elemental Reactions",
-    accent: "#fb923c",
-    body: "<strong>Fracture</strong> (+35% dmg taken) · <strong>Scorch</strong> (stacking burn DoT) · <strong>Stasis</strong> (65% slow).<br/>• <strong>Stasis + Chrono/Kinetic = SHATTER!</strong> (burst + 4 shrapnel)<br/>• <strong>Fracture + Pyro = MELTDOWN!</strong> (110px AoE + Scorch)<br/>• <strong>Scorch + Chrono = THERMAL SHOCK!</strong> (burst + Flux refund)",
+    title: "Crack, Burn & Freeze",
+    accent: "#e05828",
+    body: "<strong>Crack</strong> (+35% dmg taken) · <strong>Burn</strong> (stacking DoT) · <strong>Freeze</strong> (65% slow).<br/>• <strong>Freeze + Clock/Force = SHATTER!</strong> (burst + 4 shrapnel)<br/>• <strong>Crack + Fire = MELTDOWN!</strong> (110px AoE + Burn)<br/>• <strong>Burn + Clock = THERMAL SHOCK!</strong> (burst + Flux refund)",
   },
   {
     icon: "★",
     badge: "L → R",
-    title: "Prism Relic Cascade Order",
-    accent: "#c084fc",
-    body: "Relics fire strictly <strong>left → right</strong> on every attack! Always place <strong>+Base</strong> and <strong>+Mult</strong> BEFORE <strong>×Mult</strong>:<br/><code>(20 + 0.85) → ×1.65</code> yields <strong>×3.05 Mult</strong>, while <code>×1.65 → +0.85</code> only yields <strong>×2.50 Mult</strong>.",
+    title: "Gear Order (L → R)",
+    accent: "#fae166",
+    body: "Gear fires strictly <strong>left → right</strong> on every attack! Always put <strong>+Base</strong> and <strong>+Mult</strong> LEFT of <strong>×Mult</strong>:<br/><code>(20 + 0.85) → ×1.65</code> hits <strong>×3.05 Mult</strong>, while <code>×1.65 → +0.85</code> only hits <strong>×2.50 Mult</strong>.",
   },
   {
     icon: "⚔",
     badge: "MAP",
-    title: "Branching 3-Act Run Map",
-    accent: "#fbbf24",
-    body: "Fight through 3 Acts and 3 multi-phase Bosses. Choose routes between <strong>Battle</strong> (cards/gold), <strong>Elite</strong> (guaranteed Relic drop), <strong>Forge</strong> (heal + 2 upgrades/purges/rerolls), <strong>Vault</strong> (high-tier Relic), and <strong>Anomaly</strong> (risk/reward events).",
+    title: "3-Act Room Map",
+    accent: "#fae166",
+    body: "Push through 3 Acts and 3 multi-phase Bosses. Pick routes across <strong>Room</strong> (cards/gold), <strong>Elite</strong> (guaranteed Gear drop), <strong>Bench</strong> (heal + 2 upgrades/purges/rerolls), <strong>Vault</strong> (high-tier Gear), and <strong>Event</strong> (risk/reward).",
   },
   {
-    icon: "✦",
+    icon: "⚙",
     badge: "META",
-    title: "Sanctum, Aspects & Ascension",
-    accent: "#a78bfa",
-    body: "Every run earns <strong>Chronodust</strong>. Spend it in The Sanctum to unlock <strong>Pyroclast</strong> and <strong>Aegis Warden</strong> Aspects, alternate starter Loadouts, permanent Prism Upgrades, and climb <strong>Ascension 1–10</strong>.",
+    title: "Workshop, Pilots & Asc",
+    accent: "#48a842",
+    body: "Every run earns <strong>Cogs</strong>. Spend them in the Workshop to unlock <strong>Stoker</strong> and <strong>Ironclad</strong> Pilots, alternate Loadouts, permanent Upgrades, and climb <strong>Ascension 1–10</strong>.",
   },
 ];
 
@@ -137,14 +134,14 @@ function renderMechanicsTab(): string {
     </div>
     <div class="codex-cascade-demo">
       <div class="codex-demo-row good">
-        <span class="codex-demo-tag">OPTIMAL</span>
+        <span class="codex-demo-tag">GOOD</span>
         <span>Base 20</span><span>→</span>
         <span class="step-add">+0.85 Mult</span><span>→</span>
         <span class="step-mul">×1.65 Mult</span><span>=</span>
         <strong class="tabular">61 DMG (×3.05)</strong>
       </div>
       <div class="codex-demo-row bad">
-        <span class="codex-demo-tag">SUBOPTIMAL</span>
+        <span class="codex-demo-tag">WEAK</span>
         <span>Base 20</span><span>→</span>
         <span class="step-mul">×1.65 Mult</span><span>→</span>
         <span class="step-add">+0.85 Mult</span><span>=</span>
@@ -152,7 +149,7 @@ function renderMechanicsTab(): string {
       </div>
     </div>
     <section class="codex-asc-section" aria-label="Ascension 1 to 10 Mutators">
-      <h3 class="codex-subhead">Ascension 1–10 Mutators <span class="codex-subnote">Cumulative — each tier stacks a new rule</span></h3>
+      <h3 class="codex-subhead">Ascension 1–10 <span class="codex-subnote">Stacking modifiers</span></h3>
       <div class="codex-asc-grid">
         ${ASCENSION_MUTATORS.map(
           (m) => `
@@ -171,12 +168,12 @@ function renderMechanicsTab(): string {
 }
 
 function renderCardsTab(elementFilter: CodexElementFilter, showUpgraded: boolean): string {
-  const filters: { id: CodexElementFilter; label: string }[] = [
-    { id: "all", label: "All" },
-    { id: "chrono", label: "◈ Chrono" },
-    { id: "pyro", label: "▲ Pyro" },
-    { id: "aegis", label: "⬡ Aegis" },
-    { id: "kinetic", label: "◆ Kinetic" },
+  const filters: { id: CodexElementFilter; label: string; iconHtml: string }[] = [
+    { id: "all", label: "All", iconHtml: "" },
+    { id: "chrono", label: "CLOCK", iconHtml: renderElementIconHtml("chrono", 2) },
+    { id: "pyro", label: "FIRE", iconHtml: renderElementIconHtml("pyro", 2) },
+    { id: "aegis", label: "IRON", iconHtml: renderElementIconHtml("aegis", 2) },
+    { id: "kinetic", label: "FORCE", iconHtml: renderElementIconHtml("kinetic", 2) },
   ];
 
   const defs = ALL_CARD_IDS.map((id) => getCardDef(id)).filter(
@@ -189,8 +186,11 @@ function renderCardsTab(elementFilter: CodexElementFilter, showUpgraded: boolean
       const elem = ELEMENT_META[def.element];
       const desc = showUpgraded ? def.upgradedDescription : def.description;
       const rarity = def.rarity === "starter" ? "common" : def.rarity;
+      const statusLabel = stats.statusApplied
+        ? (STATUS_LABEL[stats.statusApplied] ?? stats.statusApplied.toUpperCase())
+        : "";
       const statusBadge = stats.statusApplied
-        ? `<span class="codex-status-tag status-${stats.statusApplied}">${stats.statusApplied.toUpperCase()}</span>`
+        ? `<span class="codex-status-tag status-${stats.statusApplied}">${statusLabel}</span>`
         : "";
       return `
         <div class="codex-item-card" data-rarity="${rarity}" style="--card-accent:${escapeHtml(def.color)}">
@@ -198,9 +198,10 @@ function renderCardsTab(elementFilter: CodexElementFilter, showUpgraded: boolean
             <h4 class="offer-card-title">${escapeHtml(def.name)}${showUpgraded ? "+" : ""}</h4>
             <span class="card-cost tabular">${stats.cost}</span>
           </div>
+          <div class="card-art-frame">${renderCardArtHtml(def.id, 2)}</div>
           <p class="offer-card-desc">${escapeHtml(desc)}</p>
           <div class="offer-card-meta">
-            <span class="card-elem-tag" style="color:${elem.color}">${elem.symbol} ${elem.label}</span>
+            <span class="card-elem-tag" style="color:${elem.color}">${renderElementIconHtml(def.element, 2)} ${elem.label}</span>
             ${statusBadge}
             <span class="card-stat-chip">${escapeHtml(getCardSummaryStat(stats))}</span>
           </div>
@@ -215,7 +216,7 @@ function renderCardsTab(elementFilter: CodexElementFilter, showUpgraded: boolean
         ${filters
           .map(
             (f) =>
-              `<button type="button" class="btn btn-sm ${elementFilter === f.id ? "btn-primary" : "btn-ghost"}" data-action="codex-filter" data-filter="${f.id}">${escapeHtml(f.label)}</button>`,
+              `<button type="button" class="btn btn-sm ${elementFilter === f.id ? "btn-primary" : "btn-ghost"}" data-action="codex-filter" data-filter="${f.id}">${f.iconHtml} ${escapeHtml(f.label)}</button>`,
           )
           .join("")}
       </div>
@@ -229,7 +230,7 @@ function renderCardsTab(elementFilter: CodexElementFilter, showUpgraded: boolean
 
 function renderRelicsTab(relicFilter: CodexRelicFilter): string {
   const filters: { id: CodexRelicFilter; label: string }[] = [
-    { id: "all", label: "All (30)" },
+    { id: "all", label: `All (${ALL_RELIC_IDS.length})` },
     { id: "base", label: "+Base" },
     { id: "addMult", label: "+Mult" },
     { id: "xMult", label: "×Mult" },
@@ -253,16 +254,17 @@ function renderRelicsTab(relicFilter: CodexRelicFilter): string {
   const relicsHtml = defs
     .map((def) => {
       const color = RARITY_COLOR[def.rarity];
+      const elemFilterLabel = def.elementFilter ? ELEMENT_META[def.elementFilter].label : "";
       return `
         <div class="codex-item-card" data-rarity="${def.rarity}" style="--card-accent:${escapeHtml(def.accentColor)}">
           <div class="offer-card-head">
-            <h4 class="offer-card-title"><span aria-hidden="true">${escapeHtml(def.icon)}</span> ${escapeHtml(def.name)}</h4>
+            <h4 class="offer-card-title">${renderRelicIconHtml(def.id, 2)} ${escapeHtml(def.name)}</h4>
             <span class="codex-trigger-tag" style="color:${color}">${escapeHtml(TRIGGER_LABELS[def.trigger])}</span>
           </div>
           <p class="offer-card-desc">${escapeHtml(def.description)}</p>
           <div class="offer-card-meta">
             <span style="font-size:10px;text-transform:uppercase;font-weight:700;color:${color}">${def.rarity}</span>
-            ${def.elementFilter ? `<span class="card-stat-chip">${escapeHtml(def.elementFilter.toUpperCase())}</span>` : ""}
+            ${elemFilterLabel ? `<span class="card-stat-chip">${escapeHtml(elemFilterLabel)}</span>` : ""}
           </div>
         </div>
       `;
@@ -279,7 +281,7 @@ function renderRelicsTab(relicFilter: CodexRelicFilter): string {
           )
           .join("")}
       </div>
-      <span style="font-size:11px;color:var(--text-muted)">Rare/Mythic drops also roll bonus Diablo-style Affixes!</span>
+      <span style="font-size:11px;color:var(--text-muted)">Rare &amp; Mythic Gear rolls bonus affixes.</span>
     </div>
     <div class="codex-items-grid">${relicsHtml}</div>
   `;
@@ -333,14 +335,14 @@ export function renderCodexModalHtml(
       <div class="screen-shell codex-shell">
         <div class="screen-header">
           <div class="screen-title-group">
-            <span class="screen-eyebrow">Field Manual · Press C Anytime</span>
-            <h2 id="codex-title" class="screen-title">Prism Codex</h2>
+            <span class="screen-eyebrow">Quick Reference · Press C Anytime</span>
+            <h2 id="codex-title" class="screen-title">Field Manual</h2>
           </div>
-          <div class="lb-tabs" role="tablist" aria-label="Codex sections">
-            <button type="button" class="btn btn-sm ${activeTab === "mechanics" ? "btn-primary" : "btn-ghost"}" data-action="codex-tab" data-tab="mechanics">Mechanics</button>
+          <div class="lb-tabs" role="tablist" aria-label="Field Manual sections">
+            <button type="button" class="btn btn-sm ${activeTab === "mechanics" ? "btn-primary" : "btn-ghost"}" data-action="codex-tab" data-tab="mechanics">Rules</button>
             <button type="button" class="btn btn-sm ${activeTab === "cards" ? "btn-primary" : "btn-ghost"}" data-action="codex-tab" data-tab="cards">Cards (${ALL_CARD_IDS.length})</button>
-            <button type="button" class="btn btn-sm ${activeTab === "relics" ? "btn-primary" : "btn-ghost"}" data-action="codex-tab" data-tab="relics">Relics (${ALL_RELIC_IDS.length})</button>
-            <button type="button" class="btn btn-sm ${activeTab === "bestiary" ? "btn-primary" : "btn-ghost"}" data-action="codex-tab" data-tab="bestiary">Bestiary (${Object.keys(ENEMIES).length})</button>
+            <button type="button" class="btn btn-sm ${activeTab === "relics" ? "btn-primary" : "btn-ghost"}" data-action="codex-tab" data-tab="relics">Gear (${ALL_RELIC_IDS.length})</button>
+            <button type="button" class="btn btn-sm ${activeTab === "bestiary" ? "btn-primary" : "btn-ghost"}" data-action="codex-tab" data-tab="bestiary">Enemies (${Object.keys(ENEMIES).length})</button>
           </div>
         </div>
 
@@ -349,7 +351,7 @@ export function renderCodexModalHtml(
         </div>
 
         <div class="screen-footer">
-          <button type="button" class="btn btn-amber btn-sm" data-action="play-tutorial">Play Guided Tutorial</button>
+          <button type="button" class="btn btn-amber btn-sm" data-action="play-tutorial">Play Tutorial</button>
           <button type="button" class="btn btn-primary btn-sm" data-action="close-codex">Close</button>
         </div>
       </div>

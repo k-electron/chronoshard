@@ -29,75 +29,71 @@ interface StageMeta {
 const STAGE_META: readonly StageMeta[] = [
   {
     id: "time_dilation",
-    title: "Kinetic Time Dilation",
-    subtitle: "Stand still to slow time to 5%. Move with WASD to flow time and reach the Beacon.",
+    title: "Stop-Time Basics",
+    subtitle: "Stand still to drop time to 5%. Move with WASD to tick the clock and reach the pad.",
     mechanicTip:
-      "Time moves ONLY when you do — pause in 5% slow-mo to read bullets and plan casts.",
+      "Time moves ONLY when you do. Freeze in 5% slow-mo to read shots and line up aims.",
     objectives: [
-      { id: "aim_slow", label: "Observe 5% slow-mo" },
-      { id: "reach_beacon", label: "Move (WASD) into the Chrono Beacon" },
+      { id: "aim_slow", label: "Check 5% slow-mo" },
+      { id: "reach_beacon", label: "Walk (WASD) to the Beacon" },
     ],
   },
   {
     id: "flux_casting",
-    title: "Flux & Casting Cards",
-    subtitle: "Press 1–4 or Click a card tile to spend Flux energy and shatter the constructs.",
-    mechanicTip:
-      "Flux regenerates even in slow-mo. Casts briefly accelerate time for kinetic punch.",
+    title: "Flux & Firing",
+    subtitle: "Press 1–4 or click a card to spend Flux and scrap the targets.",
+    mechanicTip: "Flux refills even while stopped. Shots briefly snap time to 100%.",
     objectives: [
       { id: "cast_2", label: "Cast 2 cards (1–4 or Click)" },
-      { id: "clear_dummies", label: "Defeat both Training Constructs" },
+      { id: "clear_dummies", label: "Scrap both targets" },
     ],
   },
   {
     id: "dash_graze",
-    title: "Phase Dash & Graze",
-    subtitle: "Press SPACE to Phase Dash (i-frames). Skim past enemy orbs to Graze for +Flux!",
-    mechanicTip: "Near-misses inside your cyan aura ring trigger GRAZE: +10 Flux and +1 Combo.",
+    title: "Dash & Graze",
+    subtitle: "Press SPACE to dash (invulnerable). Skim close past red shots to grab bonus Flux!",
+    mechanicTip: "Near-misses inside your ring trigger GRAZE: +10 Flux and +1 Combo.",
     objectives: [
-      { id: "dash_once", label: "Phase Dash (SPACE / Shift)" },
-      { id: "graze_once", label: "Graze an enemy projectile" },
+      { id: "dash_once", label: "Dash (SPACE / Shift)" },
+      { id: "graze_once", label: "Graze an enemy shot" },
     ],
   },
   {
     id: "aegis_telegraphs",
-    title: "Telegraphs & Aegis Shield",
-    subtitle: "Watch red fill rings before impacts. Cast an Aegis card to raise Shield!",
-    mechanicTip:
-      "Absorbing a full hit with Aegis triggers REPRISAL — an emerald counter-shockwave.",
+    title: "Warnings & Shield",
+    subtitle: "Watch red fill rings before they fire. Cast an Iron card for Shield!",
+    mechanicTip: "Blocking a full hit with Shield triggers REPRISAL — a close-range shove wave.",
     objectives: [
-      { id: "gain_aegis", label: "Cast an Aegis card for Shield" },
-      { id: "block_or_clear", label: "Block a hit with Aegis or defeat a foe" },
+      { id: "gain_aegis", label: "Cast an Iron card for Shield" },
+      { id: "block_or_clear", label: "Block a hit or scrap a bot" },
     ],
   },
   {
     id: "reactions",
-    title: "Statuses & Elemental Reactions",
-    subtitle: "Combine Stasis + Chrono/Kinetic (Shatter) or Fracture + Pyro (Meltdown)!",
-    mechanicTip: "Scorch + Chrono triggers Thermal Shock, dealing burst damage and refunding Flux.",
+    title: "Element Combos",
+    subtitle: "Mix Freeze + Clock/Force (Shatter) or Crack + Fire (Meltdown)!",
+    mechanicTip: "Burn + Clock triggers Thermal Shock: burst damage plus a Flux refund.",
     objectives: [
-      { id: "trigger_reaction", label: "Trigger an Elemental Reaction" },
-      { id: "kill_one", label: "Defeat a Construct" },
+      { id: "trigger_reaction", label: "Trigger a combo reaction" },
+      { id: "kill_one", label: "Scrap a bot" },
     ],
   },
   {
     id: "relic_cascade",
-    title: "Prism Relic Cascade (Order!)",
-    subtitle:
-      "Move Hourglass Heart (+Mult) LEFT of Diamond Clock (×Mult), then cast a Chrono card!",
-    mechanicTip: "Relics fire strictly left → right: +0.85 THEN ×1.65 beats ×1.65 THEN +0.85!",
+    title: "Gear Order Matters",
+    subtitle: "Put Sand Glass (+Mult) LEFT of Grand Dial (×Mult), then fire a Clock card!",
+    mechanicTip: "Gear fires strictly left → right: +0.85 THEN ×1.65 beats ×1.65 THEN +0.85!",
     objectives: [
-      { id: "reorder_relics", label: "Move Hourglass Heart left of Diamond Clock" },
-      { id: "cast_boosted", label: "Cast a Chrono card to unleash cascade" },
+      { id: "reorder_relics", label: "Move Sand Glass left of Grand Dial" },
+      { id: "cast_boosted", label: "Fire a Clock card to test" },
     ],
   },
   {
     id: "graduation",
-    title: "Crucible Graduation",
-    subtitle: "Put it all together! Press R anytime to Cycle Hand (15 Flux) for fresh cards.",
-    mechanicTip:
-      "Chain slow-mo, grazing, reactions, and your ordered Relic Rack to clear the squad.",
-    objectives: [{ id: "clear_squad", label: "Defeat all 3 Crucible foes" }],
+    title: "Live Drill",
+    subtitle: "Put it all together. Press R anytime to swap hands (15 Flux).",
+    mechanicTip: "Stop, graze, mix elements, and let your Gear rack do the heavy lifting.",
+    objectives: [{ id: "clear_squad", label: "Scrap all 3 bots" }],
   },
 ];
 

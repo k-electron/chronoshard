@@ -550,7 +550,7 @@ describe("Build share codes and summary formatting", () => {
 
     expect(winText).toContain("VICTORY");
     expect(winText).toContain(winEntry.score.toLocaleString());
-    expect(winText).toContain("Pyroclast (Slag Trapper)");
+    expect(winText).toContain("Stoker (Slag Trapper)");
     expect(winText).toContain("A7");
     expect(winText).toContain("2 Relics / 3 Cards");
     expect(winText).toContain(expectedCode);
@@ -569,7 +569,7 @@ describe("Build share codes and summary formatting", () => {
     });
     const lossText = formatBuildSummaryText(lossEntry);
     expect(lossText).toContain("DEFEAT (Act 2-1)");
-    expect(lossText).toContain("Aegis Warden (Kinetic Striker)");
+    expect(lossText).toContain("Ironclad (Rammer)");
     expect(lossText).toContain("A2");
     expect(lossText).toContain("1 Relics / 1 Cards");
     expect(lossText).toContain("CSB1:aegis:alternate:A2:0000002A");

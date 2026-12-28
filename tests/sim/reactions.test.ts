@@ -197,6 +197,6 @@ describe("Elemental Reactions, Hand Cycling & Sprint Relics", () => {
       playerAegis: 0,
       skipCritRoll: true,
     });
-    expect(thirdCast.steps.some((s) => s.relicName === "Tempo Metronome")).toBe(true);
+    expect(thirdCast.steps.some((s) => s.relicName === "Metronome")).toBe(true);
   });
 });

@@ -1,11 +1,14 @@
 const CACHE_PREFIX = "chronoshard-shell-";
-const CACHE_NAME = "chronoshard-shell-v1";
+const CACHE_NAME = "chronoshard-shell-v2";
 const PRECACHE_URLS = [
   "/",
   "/manifest.webmanifest",
   "/icons/icon-192.svg",
   "/icons/icon-512.svg",
   "/icons/icon-maskable.svg",
+  "/assets/sprites.png",
+  "/assets/sprites.json",
+  "/assets/icons.png",
 ];
 
 self.addEventListener("install", (event) => {

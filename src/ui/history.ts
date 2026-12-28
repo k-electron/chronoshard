@@ -7,6 +7,7 @@ import {
   getRelicDef,
 } from "../sim/index.js";
 import type { AspectId, RunHistoryEntry } from "../sim/types.js";
+import { renderCardArtHtml, renderElementIconHtml, renderRelicIconHtml } from "./pixelIcons.js";
 import { ELEMENT_META, escapeHtml, formatDuration } from "./shared.js";
 
 function formatHistoryDate(iso: string): string {
@@ -26,7 +27,7 @@ function safeCardPillHtml(token: string): string {
   try {
     const def = getCardDef(defId);
     const elem = ELEMENT_META[def.element];
-    return `<span class="history-card-pill${upgraded ? " upgraded" : ""}" style="--pill-accent:${escapeHtml(elem.color)}" title="${escapeHtml(def.description)}">${escapeHtml(elem.symbol)} ${escapeHtml(def.name)}${upgraded ? "+" : ""}</span>`;
+    return `<span class="history-card-pill${upgraded ? " upgraded" : ""}" style="--pill-accent:${escapeHtml(elem.color)}" title="${escapeHtml(def.description)}">${renderCardArtHtml(defId, 1)}${renderElementIconHtml(def.element, 1)} ${escapeHtml(def.name)}${upgraded ? "+" : ""}</span>`;
   } catch {
     return `<span class="history-card-pill${upgraded ? " upgraded" : ""}">${escapeHtml(token)}</span>`;
   }
@@ -35,7 +36,7 @@ function safeCardPillHtml(token: string): string {
 function safeRelicChipHtml(defId: string, idx: number): string {
   try {
     const def = getRelicDef(defId);
-    return `<span class="history-relic-pill" title="${escapeHtml(def.description)}"><span class="history-relic-idx tabular">${idx + 1}</span><span aria-hidden="true">${escapeHtml(def.icon)}</span> ${escapeHtml(def.name)}</span>`;
+    return `<span class="history-relic-pill" title="${escapeHtml(def.description)}"><span class="history-relic-idx tabular">${idx + 1}</span>${renderRelicIconHtml(defId, 1)} ${escapeHtml(def.name)}</span>`;
   } catch {
     return `<span class="history-relic-pill"><span class="history-relic-idx tabular">${idx + 1}</span>${escapeHtml(defId)}</span>`;
   }
@@ -91,15 +92,15 @@ export function renderHistoryModalHtml(
                 </div>
                 <div class="history-row-sub">
                   <span>${escapeHtml(getAspectLabel(entry.aspect))} · ${escapeHtml(loadoutName)}${entry.ascension > 0 ? ` · Asc ${entry.ascension}` : ""}</span>
-                  <span class="tabular">${entry.relics.length}R / ${entry.deck.length}C</span>
+                  <span class="tabular">${entry.relics.length}G / ${entry.deck.length}C</span>
                 </div>
               </button>
             `;
           })
           .join("")
-      : `<div class="lb-empty history-empty">No completed runs recorded yet. Finish a Standard or Daily run to populate your archive and inspect winning builds!</div>`;
+      : `<div class="lb-empty history-empty">No finished runs yet. Clear or fail a run to inspect its build here.</div>`;
 
-  let detailHtml = `<div class="lb-empty history-empty">Select a run on the left to inspect its Relic Cascade, Deck list, and shareable seed code.</div>`;
+  let detailHtml = `<div class="lb-empty history-empty">Pick a run on the left to inspect its Gear Order, deck, and seed code.</div>`;
   if (selected) {
     const aspectDef = getAspectDef(selected.aspect);
     const loadoutDef = getAspectLoadoutDef(selected.aspect, selected.loadout);
@@ -112,7 +113,7 @@ export function renderHistoryModalHtml(
     const relicsHtml =
       selected.relics.length > 0
         ? selected.relics.map((r, i) => safeRelicChipHtml(r, i)).join("")
-        : `<span class="history-muted">None equipped</span>`;
+        : `<span class="history-muted">No Gear Equipped</span>`;
     const deckHtml =
       selected.deck.length > 0
         ? selected.deck.map((c) => safeCardPillHtml(c)).join("")
@@ -131,7 +132,7 @@ export function renderHistoryModalHtml(
           </div>
         </div>
         <div class="history-detail-actions">
-          <button id="btn-copy-build" type="button" class="btn btn-amber btn-sm" data-action="copy-build">Copy Build Card</button>
+          <button id="btn-copy-build" type="button" class="btn btn-amber btn-sm" data-action="copy-build">Copy Build</button>
           <button id="btn-replay-seed" type="button" class="btn btn-primary btn-sm" data-action="replay-history-seed">Replay Seed</button>
         </div>
       </div>
@@ -139,19 +140,19 @@ export function renderHistoryModalHtml(
       <div class="history-detail-stats tabular">
         <div class="history-stat-cell"><span>Score</span><strong>${selected.score.toLocaleString()}</strong></div>
         <div class="history-stat-cell"><span>Reached</span><strong>Act ${selected.actReached}-${Math.max(1, selected.floorReached)}</strong></div>
-        <div class="history-stat-cell"><span>Duration</span><strong>${formatDuration(selected.durationMs)}</strong></div>
+        <div class="history-stat-cell"><span>Time</span><strong>${formatDuration(selected.durationMs)}</strong></div>
         <div class="history-stat-cell"><span>Slain</span><strong>${selected.enemiesSlain}</strong></div>
         <div class="history-stat-cell"><span>Max Combo</span><strong>${selected.maxCombo}×</strong></div>
         <div class="history-stat-cell"><span>Max Hit</span><strong>${selected.maxHit}</strong></div>
       </div>
 
       <div class="history-share-line">
-        <span class="history-share-label">Build Code</span>
+        <span class="history-share-label">Seed Code</span>
         <code class="history-share-code tabular">${escapeHtml(shareCode)}</code>
       </div>
 
       <div class="history-section">
-        <p class="section-label">Relic Cascade Order (${selected.relics.length})</p>
+        <p class="section-label">Gear Order (${selected.relics.length})</p>
         <div class="history-pill-wrap">${relicsHtml}</div>
       </div>
 
@@ -167,8 +168,8 @@ export function renderHistoryModalHtml(
       <div class="screen-shell history-shell">
         <div class="screen-header">
           <div class="screen-title-group">
-            <span class="screen-eyebrow">Archive, Analytics &amp; Seeded Runs</span>
-            <h2 id="history-title" class="screen-title">Run History &amp; Build Inspector</h2>
+            <span class="screen-eyebrow">Past Runs &amp; Seed Codes</span>
+            <h2 id="history-title" class="screen-title">Run Archive</h2>
           </div>
           <div class="screen-stats">
             <div class="stat-chip"><span>RUNS</span><strong class="tabular">${analytics.totalRuns}</strong></div>
@@ -188,7 +189,7 @@ export function renderHistoryModalHtml(
                 class="text-input tabular"
                 type="text"
                 maxlength="48"
-                placeholder="Paste CSB1:... code or custom seed"
+                placeholder="Paste CSB1:... code or seed"
               />
               <button id="btn-launch-seed" type="button" class="btn btn-primary btn-sm" data-action="launch-seeded-build">
                 Launch Seed
@@ -208,7 +209,7 @@ export function renderHistoryModalHtml(
         </div>
 
         <div class="screen-footer">
-          <span class="history-footer-note">Stores your latest 30 Standard/Daily runs locally (and syncs via Puter Cloud merge).</span>
+          <span class="history-footer-note">Keeps your latest 30 runs locally (syncs via Puter Cloud merge).</span>
           <button type="button" class="btn btn-primary btn-sm" data-action="close-history">Close</button>
         </div>
       </div>

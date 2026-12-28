@@ -601,3 +601,218 @@ export function drawEnemyEntity(
     }
   }
 }
+
+const PIXEL_FIRE = 0xe05828;
+
+/**
+ * Crisp 16-bit pixel overlay drawn over pooled enemy/boss sprites.
+ * Keeps HP/shield bars, elite brackets, status badges, and Bulwark shield arc razor-sharp.
+ */
+export function drawEnemySpriteOverlay(
+  g: Graphics,
+  hpG: Graphics,
+  enemy: EnemyEntity,
+  time: number,
+): void {
+  const { radius: r, facingAngle: ang } = enemy;
+  const x = Math.round(enemy.x);
+  const y = Math.round(enemy.y);
+  const isTelegraphing = enemy.aiState === "telegraph";
+  const blinkStep = Math.floor(time * 8) % 2;
+
+  // Elite golden pixel corner brackets
+  if (enemy.isElite) {
+    const br = Math.round(r + 6 + (Math.floor(time * 4) % 2));
+    const arm = 7;
+    const drawBracket = (sx: number, sy: number): void => {
+      const cx = x + sx * br;
+      const cy = y + sy * br;
+      const hx = sx > 0 ? cx - arm : cx;
+      const vx = sx > 0 ? cx - 2 : cx;
+      const hy = sy > 0 ? cy - 2 : cy;
+      const vy = sy > 0 ? cy - arm : cy;
+      // 1px ink outline backing
+      g.rect(hx - 1, hy - 1, arm + 2, 4).fill({ color: PALETTE.obsidianDeep });
+      g.rect(vx - 1, vy - 1, 4, arm + 2).fill({ color: PALETTE.obsidianDeep });
+      // Gold pixel arms
+      g.rect(hx, hy, arm, 2).fill({ color: PALETTE.gold });
+      g.rect(vx, vy, 2, arm).fill({ color: PALETTE.gold });
+    };
+    drawBracket(-1, -1);
+    drawBracket(1, -1);
+    drawBracket(-1, 1);
+    drawBracket(1, 1);
+  }
+
+  // Hit-flash crisp cream spark cross
+  if (enemy.hitFlash > 0.04) {
+    const fr = Math.round(r * 0.65);
+    g.rect(x - 2, y - fr, 4, fr * 2).fill({ color: PALETTE.white, alpha: 0.72 });
+    g.rect(x - fr, y - 2, fr * 2, 4).fill({ color: PALETTE.white, alpha: 0.72 });
+  }
+
+  // Bulwark directional green riot shield arc + exposed rear flank pip
+  if (enemy.archetypeId === "bulwark") {
+    const shieldArc = enemy.frontShieldArc ?? 1.45;
+    const startA = ang - shieldArc * 0.5;
+    const endA = ang + shieldArc * 0.5;
+    const shieldR = Math.round(r + 10);
+
+    // Ink backing arc
+    g.moveTo(x + Math.cos(startA) * shieldR, y + Math.sin(startA) * shieldR)
+      .arc(x, y, shieldR, startA, endA)
+      .stroke({ color: PALETTE.obsidianDeep, width: 9, alpha: 0.95 });
+    // Iron core arc
+    g.moveTo(x + Math.cos(startA) * shieldR, y + Math.sin(startA) * shieldR)
+      .arc(x, y, shieldR, startA, endA)
+      .stroke({ color: PALETTE.emeraldCore, width: 5, alpha: 0.96 });
+    // Bright emerald rim highlight
+    g.moveTo(x + Math.cos(startA) * (shieldR + 1), y + Math.sin(startA) * (shieldR + 1))
+      .arc(x, y, shieldR + 1, startA, endA)
+      .stroke({ color: PALETTE.emeraldBright, width: 2, alpha: 1 });
+
+    // Chunky square end-caps
+    for (const edgeA of [startA, endA]) {
+      const ex = Math.round(x + Math.cos(edgeA) * shieldR);
+      const ey = Math.round(y + Math.sin(edgeA) * shieldR);
+      g.rect(ex - 4, ey - 4, 8, 8).fill({ color: PALETTE.obsidianDeep });
+      g.rect(ex - 3, ey - 3, 6, 6).fill({ color: PALETTE.white });
+    }
+
+    // Rear flank weakspot pixel marker
+    const rearX = Math.round(x + Math.cos(ang + Math.PI) * (r + 5));
+    const rearY = Math.round(y + Math.sin(ang + Math.PI) * (r + 5));
+    g.rect(rearX - 4, rearY - 4, 8, 8).fill({ color: PALETTE.obsidianDeep });
+    g.rect(rearX - 3, rearY - 3, 6, 6).fill({ color: PALETTE.amberBright });
+  }
+
+  // Enemy shield barrier ring
+  if (enemy.shield > 0) {
+    const sr = Math.round(r + 8);
+    g.poly(regularPolygon(x, y, sr, 8, Math.PI / 8), true).stroke({
+      color: PALETTE.obsidianDeep,
+      width: 4,
+      alpha: 0.75,
+    });
+    g.poly(regularPolygon(x, y, sr, 8, Math.PI / 8), true).stroke({
+      color: PALETTE.cyanCore,
+      width: 2,
+      alpha: 0.9,
+    });
+    g.poly(regularPolygon(x, y, sr - 1, 8, Math.PI / 8), true).stroke({
+      color: PALETTE.cyanBright,
+      width: 1,
+      alpha: 0.85,
+    });
+  }
+
+  // Status overlays around sprite body
+  if (enemy.statuses.fracture > 0) {
+    const fr = Math.round(r + 4);
+    for (let i = 0; i < 4; i += 1) {
+      const sx = i % 2 === 0 ? -1 : 1;
+      const sy = i < 2 ? -1 : 1;
+      const px = x + sx * fr;
+      const py = y + sy * fr;
+      g.rect(px - 3, py - 3, 6, 6).fill({ color: PALETTE.obsidianDeep });
+      g.rect(px - 2, py - 2, 4, 4).fill({ color: PALETTE.violetCore });
+    }
+  }
+
+  if (enemy.statuses.stasis > 0) {
+    const sr = Math.round(r + 6);
+    g.rect(x - sr, y - sr, sr * 2, sr * 2)
+      .fill({ color: PALETTE.cyanCore, alpha: 0.14 })
+      .stroke({ color: PALETTE.cyanBright, width: 2, alpha: 0.92 });
+    // Corner ice glint pixels
+    g.rect(x - sr - 1, y - sr - 1, 5, 5).fill({ color: PALETTE.white });
+    g.rect(x + sr - 4, y + sr - 4, 5, 5).fill({ color: PALETTE.cyanBright });
+  }
+
+  if (enemy.statuses.scorch > 0) {
+    const count = Math.min(5, Math.max(1, enemy.statuses.scorchStacks));
+    for (let i = 0; i < count; i += 1) {
+      const a = time * 3.6 + (i / count) * Math.PI * 2;
+      const ex = Math.round(x + Math.cos(a) * (r + 4));
+      const ey = Math.round(y + Math.sin(a) * (r + 4) - ((time * 22 + i * 7) % 10));
+      g.rect(ex - 3, ey - 3, 6, 6).fill({ color: PALETTE.obsidianDeep });
+      g.rect(ex - 2, ey - 2, 4, 4).fill({
+        color: (i + blinkStep) % 2 === 0 ? PIXEL_FIRE : PALETTE.amberBright,
+      });
+    }
+  }
+
+  // Telegraph crisp pixel danger corners when winding up
+  if (isTelegraphing) {
+    const tr = Math.round(r + 5 + blinkStep * 2);
+    const tc = blinkStep === 0 ? PALETTE.crimsonBright : PALETTE.amberBright;
+    g.rect(x - 2, y - tr - 4, 4, 4).fill({ color: tc });
+    g.rect(x - 2, y + tr, 4, 4).fill({ color: tc });
+    g.rect(x - tr - 4, y - 2, 4, 4).fill({ color: tc });
+    g.rect(x + tr, y - 2, 4, 4).fill({ color: tc });
+  }
+
+  // Crisp 1px-ink-bordered pixel HP / shield bar
+  const barW = enemy.isBoss ? Math.max(96, Math.round(r * 2.4)) : Math.max(36, Math.round(r * 1.9));
+  const barH = enemy.isBoss ? 8 : 5;
+  const bx = Math.round(x - barW * 0.5);
+  const by = Math.round(y - r - (enemy.isBoss ? 28 : 18));
+  const ratio = enemy.maxHp > 0 ? Math.max(0, Math.min(1, enemy.hp / enemy.maxHp)) : 0;
+
+  // 1px ink border + dark track
+  hpG.rect(bx - 1, by - 1, barW + 2, barH + 2).fill({ color: PALETTE.obsidianDeep });
+  hpG.rect(bx, by, barW, barH).fill({ color: PALETTE.obsidianSurface });
+
+  if (ratio > 0) {
+    const fillW = Math.max(1, Math.round(barW * ratio));
+    const fillCol = enemy.isBoss
+      ? PALETTE.amberBright
+      : enemy.isElite
+        ? PALETTE.gold
+        : PALETTE.crimsonCore;
+    hpG.rect(bx, by, fillW, barH).fill({ color: fillCol });
+    hpG.rect(bx, by, fillW, 1).fill({ color: PALETTE.white, alpha: 0.45 });
+  }
+
+  if (enemy.shield > 0) {
+    const shieldRatio = Math.min(1, enemy.shield / Math.max(1, enemy.maxHp * 0.4));
+    const shW = Math.max(2, Math.round(barW * shieldRatio));
+    hpG.rect(bx - 1, by - 5, barW + 2, 4).fill({ color: PALETTE.obsidianDeep });
+    hpG.rect(bx, by - 4, shW, 2).fill({ color: PALETTE.cyanBright });
+  }
+
+  // Status badge pixels immediately to the right of the HP bar
+  let badgeX = bx + barW + 3;
+  const badgeY = by + Math.floor((barH - 5) * 0.5);
+  if (enemy.statuses.fracture > 0) {
+    hpG.rect(badgeX - 1, badgeY - 1, 7, 7).fill({ color: PALETTE.obsidianDeep });
+    hpG.rect(badgeX, badgeY, 5, 5).fill({ color: PALETTE.violetCore });
+    badgeX += 7;
+  }
+  if (enemy.statuses.scorch > 0) {
+    hpG.rect(badgeX - 1, badgeY - 1, 7, 7).fill({ color: PALETTE.obsidianDeep });
+    hpG.rect(badgeX, badgeY, 5, 5).fill({ color: PIXEL_FIRE });
+    badgeX += 7;
+  }
+  if (enemy.statuses.stasis > 0) {
+    hpG.rect(badgeX - 1, badgeY - 1, 7, 7).fill({ color: PALETTE.obsidianDeep });
+    hpG.rect(badgeX, badgeY, 5, 5).fill({ color: PALETTE.cyanBright });
+  }
+
+  // Boss phase pips (chunky ink-bordered squares)
+  if (enemy.isBoss) {
+    const maxPhases = 3;
+    const pipY = by - (enemy.shield > 0 ? 15 : 11);
+    for (let i = 0; i < maxPhases; i += 1) {
+      const px = Math.round(bx + barW * 0.5 + (i - 1) * 12) - 4;
+      const active = i < 4 - enemy.phase;
+      hpG.rect(px - 1, pipY - 1, 8, 8).fill({ color: PALETTE.obsidianDeep });
+      hpG.rect(px, pipY, 6, 6).fill({
+        color: active ? PALETTE.amberBright : PALETTE.obsidianLight,
+      });
+      if (active) {
+        hpG.rect(px, pipY, 2, 2).fill({ color: PALETTE.white });
+      }
+    }
+  }
+}

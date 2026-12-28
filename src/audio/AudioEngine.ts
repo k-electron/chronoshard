@@ -322,7 +322,7 @@ export class AudioEngine {
       const isBoss = this.musicMode === "boss";
       const isCombat = this.musicMode === "combat";
 
-      // Arpeggio density responds to time flow & mode
+      // Crisp 16-bit chiptune arpeggio
       const playArp =
         this.musicMode === "title" || this.musicMode === "map"
           ? idx % 2 === 0
@@ -330,73 +330,82 @@ export class AudioEngine {
       if (playArp) {
         const arpOffset = isBoss && this.bossPhase >= 2 && idx % 4 === 3 ? 2 : 0;
         const note = arp[(idx + arpOffset) % arp.length] ?? 293.66;
-        const vol = active ? (isBoss ? 0.15 : 0.135) : 0.075;
+        const vol = active ? (isBoss ? 0.088 : 0.072) : 0.042;
         this.playToneAt(
           note,
-          note * 1.003,
-          stepDur * 0.85,
+          note,
+          stepDur * (isBoss ? 0.56 : 0.62),
           vol,
-          isBoss ? "sawtooth" : "triangle",
+          isBoss ? "sawtooth" : idx % 4 === 0 ? "square" : "triangle",
           this.musicGain,
           this.nextStepTime,
         );
       }
 
-      // Soft clockwork tick in slow-mo tactical mode
+      // Mechanical clockwork tick-tock in slow-mo tactical mode
       if (!active && (isCombat || this.musicMode === "tutorial") && idx % 2 === 0) {
-        this.playToneAt(1240, 820, 0.032, 0.045, "sine", this.musicGain, this.nextStepTime);
+        const hi = idx % 4 === 0;
+        this.playToneAt(
+          hi ? 1680 : 1280,
+          hi ? 740 : 560,
+          0.022,
+          0.052,
+          "square",
+          this.musicGain,
+          this.nextStepTime,
+        );
       }
 
-      // Warm sub-bass pulse on beats 0 and 4 (stronger during active combat / boss)
+      // Punchy chiptune bass with rapid octave pitch snap on beats 0 and 4
       if (idx % 4 === 0 && (isCombat || isBoss || idx % 8 === 0)) {
         const root = bassRoots[bar] ?? 73.42;
-        const bassVol = isBoss ? 0.23 : active ? 0.18 : 0.11;
+        const bassVol = isBoss ? 0.2 : active ? 0.16 : 0.095;
         this.playToneAt(
+          root * 1.12,
           root,
-          root * 0.99,
-          stepDur * 2.1,
+          stepDur * 1.4,
           bassVol,
-          "sine",
+          isBoss ? "sawtooth" : "square",
           this.musicGain,
           this.nextStepTime,
         );
       }
 
-      // Rhythmic filtered kick/hat percussion layer in Boss Phase 2+ and high-intensity combat
+      // Snappy kick/snare/hat percussion layer
       const percActive = (isBoss && this.bossPhase >= 2) || (isCombat && this.intensityTier >= 1);
       if (percActive && (active || isBoss)) {
         const percScale = active ? 1.0 : 0.55;
         if (idx % 4 === 0 || (isBoss && this.bossPhase >= 3 && idx % 8 === 6)) {
-          this.playPercussionAt("kick", this.nextStepTime, (isBoss ? 0.2 : 0.15) * percScale);
+          this.playPercussionAt("kick", this.nextStepTime, (isBoss ? 0.22 : 0.17) * percScale);
         }
         if ((isBoss && idx % 2 === 1) || (isCombat && idx % 4 === 2)) {
-          this.playPercussionAt("hat", this.nextStepTime, (isBoss ? 0.075 : 0.055) * percScale);
+          this.playPercussionAt("hat", this.nextStepTime, (isBoss ? 0.085 : 0.062) * percScale);
         }
       }
 
-      // High crystalline harmony shimmer driven by smoothed hysteresis intensity tier
+      // Crisp square counter-harmony shimmer at higher intensity
       if (this.intensityTier >= 1 && idx % 4 === 2 && active) {
         const shimmer = (arp[(idx + 2) % arp.length] ?? 440) * 2;
         this.playToneAt(
           shimmer,
           shimmer,
-          stepDur * 0.7,
-          0.052,
-          "sine",
+          stepDur * 0.42,
+          0.036,
+          "square",
           this.musicGain,
           this.nextStepTime,
         );
       }
 
-      // Shimmering octave lead counter-melody in Boss Phase 3
+      // High chiptune octave lead in Boss Phase 3
       if (isBoss && this.bossPhase >= 3 && (active || idx % 2 === 0)) {
         const counterNote = (arp[(idx + 4) % arp.length] ?? 440) * 2;
         this.playToneAt(
           counterNote,
-          counterNote * 1.002,
-          stepDur * 0.68,
-          active ? 0.068 : 0.04,
-          idx % 2 === 0 ? "triangle" : "sine",
+          counterNote,
+          stepDur * 0.48,
+          active ? 0.048 : 0.028,
+          "square",
           this.musicGain,
           this.nextStepTime,
         );
@@ -410,7 +419,7 @@ export class AudioEngine {
   private playPercussionAt(kind: "kick" | "hat", t0: number, gainPeak: number): void {
     if (!this.ctx || !this.musicGain) return;
     if (kind === "kick") {
-      this.playToneAt(135, 42, 0.11, gainPeak, "sine", this.musicGain, t0);
+      this.playToneAt(165, 38, 0.085, gainPeak, "triangle", this.musicGain, t0);
       return;
     }
     if (!this.noiseBuffer) return;
@@ -419,19 +428,19 @@ export class AudioEngine {
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = "highpass";
-    filter.frequency.setValueAtTime(6200, t0);
-    filter.Q.value = 1.0;
+    filter.frequency.setValueAtTime(5200, t0);
+    filter.Q.value = 1.4;
 
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(gainPeak, t0 + 0.004);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.042);
+    g.gain.linearRampToValueAtTime(gainPeak, t0 + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.034);
 
     src.connect(filter);
     filter.connect(g);
     g.connect(this.musicGain);
     src.start(t0);
-    src.stop(t0 + 0.055);
+    src.stop(t0 + 0.048);
   }
 
   private targetFilterFreq(scale: number): number {
@@ -680,17 +689,19 @@ export class AudioEngine {
     type: OscillatorType,
     bus: GainNode | null,
     t0: number,
+    attackSec = 0.003,
   ): void {
     if (!this.ctx || !bus) return;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
+    const atk = Math.max(0.001, Math.min(attackSec, duration * 0.25));
     osc.type = type;
     osc.frequency.setValueAtTime(Math.max(20, freqStart), t0);
     if (freqEnd !== freqStart) {
       osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), t0 + duration);
     }
     g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(gainPeak, t0 + 0.01);
+    g.gain.linearRampToValueAtTime(gainPeak, t0 + atk);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
     osc.connect(g);
     g.connect(bus);
@@ -706,6 +717,7 @@ export class AudioEngine {
     type: OscillatorType,
     bus: GainNode | null,
     delay = 0,
+    attackSec = 0.003,
   ): void {
     if (!this.ctx || !bus) return;
     this.playToneAt(
@@ -716,6 +728,7 @@ export class AudioEngine {
       type,
       bus,
       this.ctx.currentTime + delay,
+      attackSec,
     );
   }
 
@@ -727,9 +740,11 @@ export class AudioEngine {
     type: BiquadFilterType,
     q = 1.2,
     delay = 0,
+    attackSec = 0.003,
   ): void {
     if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
     const t0 = this.ctx.currentTime + delay;
+    const atk = Math.max(0.001, Math.min(attackSec, duration * 0.25));
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
 
@@ -743,7 +758,7 @@ export class AudioEngine {
 
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(gainPeak, t0 + 0.01);
+    g.gain.linearRampToValueAtTime(gainPeak, t0 + atk);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
 
     src.connect(filter);
@@ -768,20 +783,24 @@ export class AudioEngine {
     const { pitch, gain } = this.nextVariation();
     switch (element) {
       case "chrono":
-        this.playTone(520 * pitch, 880 * pitch, 0.14, 0.16 * gain, "triangle", this.sfxGain);
-        this.playTone(780 * pitch, 1170 * pitch, 0.12, 0.09 * gain, "sine", this.sfxGain, 0.03);
+        this.playTone(940 * pitch, 280 * pitch, 0.068, 0.14 * gain, "square", this.sfxGain);
+        this.playTone(1320 * pitch, 660 * pitch, 0.06, 0.11 * gain, "triangle", this.sfxGain, 0.01);
+        this.playNoise(0.042, 3200 * pitch, 1400 * pitch, 0.11 * gain, "bandpass", 2.1);
         break;
       case "pyro":
-        this.playTone(210 * pitch, 95 * pitch, 0.16, 0.2 * gain, "sawtooth", this.sfxGain);
-        this.playNoise(0.18, 2200 * pitch, 480 * pitch, 0.14 * gain, "bandpass", 1.1);
+        this.playTone(280 * pitch, 66 * pitch, 0.12, 0.2 * gain, "sawtooth", this.sfxGain);
+        this.playTone(540 * pitch, 150 * pitch, 0.05, 0.11 * gain, "square", this.sfxGain);
+        this.playNoise(0.14, 2600 * pitch, 420 * pitch, 0.18 * gain, "bandpass", 1.25);
         break;
       case "aegis":
-        this.playTone(330 * pitch, 495 * pitch, 0.2, 0.15 * gain, "sine", this.sfxGain);
-        this.playTone(660 * pitch, 660 * pitch, 0.22, 0.09 * gain, "triangle", this.sfxGain, 0.02);
+        this.playTone(390 * pitch, 240 * pitch, 0.095, 0.14 * gain, "square", this.sfxGain);
+        this.playTone(780 * pitch, 560 * pitch, 0.11, 0.12 * gain, "triangle", this.sfxGain, 0.012);
+        this.playNoise(0.038, 2400 * pitch, 1200 * pitch, 0.1 * gain, "bandpass", 2.0);
         break;
       case "kinetic":
-        this.playTone(380 * pitch, 190 * pitch, 0.11, 0.16 * gain, "triangle", this.sfxGain);
-        this.playNoise(0.09, 3200 * pitch, 900 * pitch, 0.1 * gain, "highpass", 0.8);
+        this.playTone(460 * pitch, 78 * pitch, 0.072, 0.2 * gain, "triangle", this.sfxGain);
+        this.playTone(980 * pitch, 250 * pitch, 0.032, 0.12 * gain, "square", this.sfxGain);
+        this.playNoise(0.075, 3400 * pitch, 860 * pitch, 0.16 * gain, "bandpass", 1.15);
         break;
     }
   }
@@ -789,52 +808,96 @@ export class AudioEngine {
   private playHit(crit: boolean, element: "chrono" | "pyro" | "aegis" | "kinetic"): void {
     const { pitch, gain } = this.nextVariation();
     const base =
-      element === "chrono" ? 640 : element === "pyro" ? 280 : element === "aegis" ? 420 : 340;
+      element === "chrono" ? 680 : element === "pyro" ? 260 : element === "aegis" ? 410 : 340;
     this.playTone(
       base * pitch,
-      base * 0.55 * pitch,
-      0.065,
-      (crit ? 0.17 : 0.11) * gain,
-      "triangle",
+      base * 0.28 * pitch,
+      0.052,
+      (crit ? 0.17 : 0.12) * gain,
+      crit ? "square" : "triangle",
       this.sfxGain,
     );
+    this.playNoise(
+      crit ? 0.055 : 0.034,
+      (crit ? 3600 : 2800) * pitch,
+      820 * pitch,
+      (crit ? 0.15 : 0.1) * gain,
+      "bandpass",
+      1.4,
+    );
     if (crit) {
-      this.playTone(1040 * pitch, 1560 * pitch, 0.13, 0.12 * gain, "sine", this.sfxGain, 0.015);
+      this.playTone(
+        1046.5 * pitch,
+        1567.98 * pitch,
+        0.068,
+        0.12 * gain,
+        "square",
+        this.sfxGain,
+        0.01,
+      );
+      this.playTone(
+        2093 * pitch,
+        1760 * pitch,
+        0.062,
+        0.09 * gain,
+        "triangle",
+        this.sfxGain,
+        0.032,
+      );
     }
   }
 
   private playKill(isBoss: boolean, isElite: boolean): void {
-    const jitter = 0.95 + Math.random() * 0.1;
+    const jitter = 0.94 + Math.random() * 0.12;
     if (isBoss) {
-      this.playTone(140, 38, 0.72, 0.3, "sawtooth", this.sfxGain);
-      this.playTone(440, 880, 0.5, 0.18, "triangle", this.sfxGain, 0.05);
-      this.playTone(660, 1320, 0.55, 0.14, "sine", this.sfxGain, 0.14);
-      this.playNoise(0.6, 3600, 260, 0.22, "bandpass", 0.9);
+      this.playTone(165, 32, 0.62, 0.28, "sawtooth", this.sfxGain);
+      this.playTone(120, 40, 0.18, 0.18, "square", this.sfxGain, 0.07);
+      this.playTone(95, 28, 0.22, 0.2, "square", this.sfxGain, 0.16);
+      this.playNoise(0.56, 3800, 210, 0.25, "bandpass", 0.85);
+      this.playTone(523.25, 523.25, 0.14, 0.14, "square", this.sfxGain, 0.08);
+      this.playTone(783.99, 783.99, 0.16, 0.14, "triangle", this.sfxGain, 0.18);
+      this.playTone(1046.5, 1318.5, 0.34, 0.16, "triangle", this.sfxGain, 0.28);
       return;
     }
     this.playTone(
-      (isElite ? 220 : 300) * jitter,
-      75,
-      isElite ? 0.32 : 0.2,
-      isElite ? 0.22 : 0.15,
+      (isElite ? 280 : 380) * jitter,
+      52,
+      isElite ? 0.22 : 0.14,
+      isElite ? 0.24 : 0.18,
       "triangle",
       this.sfxGain,
     );
-    this.playNoise(isElite ? 0.28 : 0.18, 4200, 620, isElite ? 0.16 : 0.11, "highpass", 1.2);
+    this.playTone(
+      (isElite ? 420 : 520) * jitter,
+      88,
+      isElite ? 0.1 : 0.072,
+      isElite ? 0.14 : 0.11,
+      "square",
+      this.sfxGain,
+    );
+    this.playNoise(
+      isElite ? 0.2 : 0.115,
+      isElite ? 3000 : 3600,
+      460,
+      isElite ? 0.2 : 0.15,
+      "bandpass",
+      1.1,
+    );
   }
 
   private playDash(): void {
     const { pitch, gain } = this.nextVariation();
-    this.playNoise(0.14, 900 * pitch, 3200 * pitch, 0.13 * gain, "bandpass", 1.4);
-    this.playTone(220 * pitch, 420 * pitch, 0.1, 0.08 * gain, "sine", this.sfxGain);
+    this.playNoise(0.095, 1100 * pitch, 3800 * pitch, 0.14 * gain, "bandpass", 1.8);
+    this.playTone(230 * pitch, 560 * pitch, 0.07, 0.11 * gain, "triangle", this.sfxGain);
+    this.playTone(160 * pitch, 72 * pitch, 0.04, 0.1 * gain, "square", this.sfxGain);
   }
 
   private playGraze(comboCount: number): void {
     const { pitch, gain } = this.nextVariation();
     const semitone = Math.min(12, Math.max(0, comboCount - 1));
-    const freq = 740 * 2 ** (semitone / 12) * pitch;
-    this.playTone(freq, freq * 1.28, 0.12, 0.12 * gain, "sine", this.sfxGain);
-    this.playTone(freq * 2, freq * 2.1, 0.09, 0.05 * gain, "triangle", this.sfxGain, 0.02);
+    const freq = 783.99 * 2 ** (semitone / 12) * pitch;
+    this.playTone(freq, freq * 1.02, 0.048, 0.11 * gain, "square", this.sfxGain);
+    this.playTone(freq * 1.5, freq * 2, 0.078, 0.09 * gain, "triangle", this.sfxGain, 0.022);
   }
 
   private playCascade(stepCount: number, crit: boolean): void {
@@ -896,13 +959,38 @@ export class AudioEngine {
   private playPickup(kind: "flux_shard" | "repair_mote" | "gold_coin"): void {
     const { pitch, gain } = this.nextVariation();
     if (kind === "gold_coin") {
-      this.playTone(988 * pitch, 1318 * pitch, 0.09, 0.11 * gain, "sine", this.sfxGain);
-      this.playTone(1318 * pitch, 1568 * pitch, 0.11, 0.08 * gain, "sine", this.sfxGain, 0.045);
+      this.playTone(987.77 * pitch, 987.77 * pitch, 0.048, 0.1 * gain, "square", this.sfxGain);
+      this.playTone(
+        1318.51 * pitch,
+        1567.98 * pitch,
+        0.095,
+        0.1 * gain,
+        "triangle",
+        this.sfxGain,
+        0.042,
+      );
     } else if (kind === "repair_mote") {
-      this.playTone(440 * pitch, 554 * pitch, 0.1, 0.1 * gain, "sine", this.sfxGain);
-      this.playTone(659 * pitch, 880 * pitch, 0.15, 0.1 * gain, "triangle", this.sfxGain, 0.06);
+      this.playTone(523.25 * pitch, 523.25 * pitch, 0.058, 0.11 * gain, "triangle", this.sfxGain);
+      this.playTone(
+        783.99 * pitch,
+        1046.5 * pitch,
+        0.12,
+        0.11 * gain,
+        "triangle",
+        this.sfxGain,
+        0.048,
+      );
     } else {
-      this.playTone(880 * pitch, 1175 * pitch, 0.08, 0.085 * gain, "sine", this.sfxGain);
+      this.playTone(880 * pitch, 932 * pitch, 0.038, 0.09 * gain, "square", this.sfxGain);
+      this.playTone(
+        1318.51 * pitch,
+        1396.91 * pitch,
+        0.068,
+        0.09 * gain,
+        "triangle",
+        this.sfxGain,
+        0.032,
+      );
     }
   }
 
@@ -938,20 +1026,24 @@ export class AudioEngine {
   private playReaction(reaction: ReactionKind): void {
     switch (reaction) {
       case "shatter":
-        this.playTone(1174.66, 2093, 0.14, 0.15, "triangle", this.sfxGain);
-        this.playNoise(0.18, 4800, 1400, 0.16, "highpass", 1.4);
+        this.playTone(1318.5, 659.25, 0.08, 0.14, "square", this.sfxGain);
+        this.playTone(2093, 1568, 0.095, 0.12, "triangle", this.sfxGain, 0.025);
+        this.playNoise(0.15, 5200, 1200, 0.18, "bandpass", 1.6);
         break;
       case "meltdown":
-        this.playTone(190, 48, 0.34, 0.26, "sawtooth", this.sfxGain);
-        this.playNoise(0.32, 2400, 320, 0.2, "bandpass", 1.0);
+        this.playTone(220, 40, 0.3, 0.25, "sawtooth", this.sfxGain);
+        this.playTone(140, 36, 0.24, 0.16, "square", this.sfxGain);
+        this.playNoise(0.28, 2600, 280, 0.22, "bandpass", 0.9);
         break;
       case "thermal_shock":
-        this.playTone(880, 440, 0.12, 0.14, "square", this.sfxGain);
-        this.playTone(1318.5, 1760, 0.16, 0.11, "sine", this.sfxGain, 0.04);
+        this.playTone(1046.5, 220, 0.09, 0.14, "square", this.sfxGain);
+        this.playTone(1568, 440, 0.08, 0.12, "square", this.sfxGain, 0.032);
+        this.playNoise(0.09, 4400, 1600, 0.13, "bandpass", 2.0);
         break;
       case "bastion_pulse":
-        this.playTone(261.63, 392, 0.24, 0.18, "triangle", this.sfxGain);
-        this.playTone(523.25, 783.99, 0.28, 0.12, "sine", this.sfxGain, 0.03);
+        this.playTone(293.66, 78, 0.18, 0.2, "triangle", this.sfxGain);
+        this.playTone(587.33, 440, 0.12, 0.12, "square", this.sfxGain, 0.015);
+        this.playTone(880, 880, 0.18, 0.12, "triangle", this.sfxGain, 0.04);
         break;
     }
   }
@@ -1006,7 +1098,8 @@ export class AudioEngine {
 
   playUiClick(): void {
     if (this.destroyed || this.muted || !this.ctx || this.ctx.state !== "running") return;
-    this.playTone(680, 920, 0.055, 0.14, "triangle", this.uiGain);
+    this.playTone(840, 260, 0.028, 0.12, "square", this.uiGain);
+    this.playTone(1420, 980, 0.018, 0.08, "triangle", this.uiGain, 0.014);
   }
 
   playUiHover(): void {
@@ -1019,8 +1112,10 @@ export class AudioEngine {
 
   playRewardSelect(): void {
     if (this.destroyed || this.muted || !this.ctx || this.ctx.state !== "running") return;
-    this.playTone(523.25, 659.25, 0.12, 0.14, "triangle", this.uiGain);
-    this.playTone(783.99, 1046.5, 0.22, 0.14, "sine", this.uiGain, 0.065);
+    this.playTone(260, 120, 0.042, 0.12, "triangle", this.uiGain);
+    this.playTone(523.25, 523.25, 0.056, 0.11, "square", this.uiGain);
+    this.playTone(659.25, 659.25, 0.06, 0.11, "square", this.uiGain, 0.048);
+    this.playTone(1046.5, 1046.5, 0.16, 0.14, "triangle", this.uiGain, 0.098);
   }
 
   destroy(): void {

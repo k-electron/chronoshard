@@ -2084,6 +2084,7 @@ async function bootstrap(): Promise<void> {
         input.getSelectedSlot(),
         ambientTime,
         getPreviewCard(),
+        run?.aspect ?? save.selectedAspect,
       );
     }
 

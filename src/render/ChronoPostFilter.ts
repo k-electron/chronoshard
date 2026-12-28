@@ -51,33 +51,37 @@ void main(void) {
   }
 
   if (uBloom > 0.0001) {
-    vec2 bOff = uInputPixel.zw * 2.5;
+    vec2 bOff = uInputPixel.zw * 1.5;
     vec4 s0 = texture(uTexture, clamp(vTextureCoord + vec2(bOff.x, bOff.y), uInputClamp.xy, uInputClamp.zw));
     vec4 s1 = texture(uTexture, clamp(vTextureCoord + vec2(-bOff.x, bOff.y), uInputClamp.xy, uInputClamp.zw));
     vec4 s2 = texture(uTexture, clamp(vTextureCoord + vec2(bOff.x, -bOff.y), uInputClamp.xy, uInputClamp.zw));
     vec4 s3 = texture(uTexture, clamp(vTextureCoord + vec2(-bOff.x, -bOff.y), uInputClamp.xy, uInputClamp.zw));
     vec3 bloomAccum =
-      s0.rgb * max(0.0, dot(s0.rgb, lumaW) - 0.42) +
-      s1.rgb * max(0.0, dot(s1.rgb, lumaW) - 0.42) +
-      s2.rgb * max(0.0, dot(s2.rgb, lumaW) - 0.42) +
-      s3.rgb * max(0.0, dot(s3.rgb, lumaW) - 0.42);
-    col += bloomAccum * 0.25 * uBloom * 0.65;
+      s0.rgb * max(0.0, dot(s0.rgb, lumaW) - 0.62) +
+      s1.rgb * max(0.0, dot(s1.rgb, lumaW) - 0.62) +
+      s2.rgb * max(0.0, dot(s2.rgb, lumaW) - 0.62) +
+      s3.rgb * max(0.0, dot(s3.rgb, lumaW) - 0.62);
+    col += bloomAccum * 0.25 * uBloom * 0.36;
   }
+
+  // Subtle crisp arcade scanline shimmer
+  float scan = 0.965 + 0.035 * sin(gl_FragCoord.y * 1.5708);
+  col *= scan;
 
   if (uSlowBlend > 0.0001) {
     float luma = dot(col, lumaW);
-    col = mix(col, vec3(luma), uSlowBlend * 0.28);
-    col = mix(col, col * vec3(0.90, 1.01, 1.12), uSlowBlend * 0.35);
-    float vig = 1.0 - smoothstep(0.42, 0.92, dist);
-    col *= mix(1.0 - uSlowBlend * 0.24, 1.0, vig);
+    col = mix(col, vec3(luma), uSlowBlend * 0.24);
+    col = mix(col, col * vec3(0.88, 1.0, 1.1), uSlowBlend * 0.3);
+    float vig = 1.0 - smoothstep(0.45, 0.95, dist);
+    col *= mix(1.0 - uSlowBlend * 0.22, 1.0, vig);
   }
 
   if (uBossPulse > 0.0001) {
     float ringRadius = mix(0.06, 0.78, 1.0 - uBossPulse);
     float ringDist = abs(dist - ringRadius);
-    float ring = 1.0 - smoothstep(0.0, 0.055, ringDist);
+    float ring = 1.0 - smoothstep(0.0, 0.045, ringDist);
     float shimmer = 0.92 + 0.08 * sin(dist * 32.0 - uTime * 9.0);
-    col += vec3(0.98, 0.76, 0.24) * ring * uBossPulse * 0.38 * shimmer;
+    col += vec3(0.98, 0.88, 0.4) * ring * uBossPulse * 0.34 * shimmer;
   }
 
   col = clamp(col, vec3(0.0), vec3(1.0));
@@ -134,7 +138,7 @@ fn mainVertex(@location(0) aPosition: vec2<f32>) -> VSOutput {
 }
 
 @fragment
-fn mainFragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+fn mainFragment(@builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
   let clampedUv = clamp(uv, gfu.uInputClamp.xy, gfu.uInputClamp.zw);
   let suv = clamp(
     uv * gfu.uInputSize.xy / max(gfu.uOutputFrame.zw, vec2<f32>(1.0)),
@@ -171,33 +175,36 @@ fn mainFragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
   }
 
   if (chronoUniforms.uBloom > 0.0001) {
-    let bOff = gfu.uInputPixel.zw * 2.5;
+    let bOff = gfu.uInputPixel.zw * 1.5;
     let s0 = textureSample(uTexture, uSampler, clamp(uv + vec2<f32>(bOff.x, bOff.y), gfu.uInputClamp.xy, gfu.uInputClamp.zw));
     let s1 = textureSample(uTexture, uSampler, clamp(uv + vec2<f32>(-bOff.x, bOff.y), gfu.uInputClamp.xy, gfu.uInputClamp.zw));
     let s2 = textureSample(uTexture, uSampler, clamp(uv + vec2<f32>(bOff.x, -bOff.y), gfu.uInputClamp.xy, gfu.uInputClamp.zw));
     let s3 = textureSample(uTexture, uSampler, clamp(uv + vec2<f32>(-bOff.x, -bOff.y), gfu.uInputClamp.xy, gfu.uInputClamp.zw));
     let bloomAccum =
-      s0.rgb * max(0.0, dot(s0.rgb, lumaW) - 0.42) +
-      s1.rgb * max(0.0, dot(s1.rgb, lumaW) - 0.42) +
-      s2.rgb * max(0.0, dot(s2.rgb, lumaW) - 0.42) +
-      s3.rgb * max(0.0, dot(s3.rgb, lumaW) - 0.42);
-    col += bloomAccum * 0.25 * chronoUniforms.uBloom * 0.65;
+      s0.rgb * max(0.0, dot(s0.rgb, lumaW) - 0.62) +
+      s1.rgb * max(0.0, dot(s1.rgb, lumaW) - 0.62) +
+      s2.rgb * max(0.0, dot(s2.rgb, lumaW) - 0.62) +
+      s3.rgb * max(0.0, dot(s3.rgb, lumaW) - 0.62);
+    col += bloomAccum * 0.25 * chronoUniforms.uBloom * 0.36;
   }
+
+  let scan = 0.965 + 0.035 * sin(pos.y * 1.5708);
+  col *= scan;
 
   if (chronoUniforms.uSlowBlend > 0.0001) {
     let luma = dot(col, lumaW);
-    col = mix(col, vec3<f32>(luma), chronoUniforms.uSlowBlend * 0.28);
-    col = mix(col, col * vec3<f32>(0.90, 1.01, 1.12), chronoUniforms.uSlowBlend * 0.35);
-    let vig = 1.0 - smoothstep(0.42, 0.92, dist);
-    col *= mix(1.0 - chronoUniforms.uSlowBlend * 0.24, 1.0, vig);
+    col = mix(col, vec3<f32>(luma), chronoUniforms.uSlowBlend * 0.24);
+    col = mix(col, col * vec3<f32>(0.88, 1.0, 1.1), chronoUniforms.uSlowBlend * 0.3);
+    let vig = 1.0 - smoothstep(0.45, 0.95, dist);
+    col *= mix(1.0 - chronoUniforms.uSlowBlend * 0.22, 1.0, vig);
   }
 
   if (chronoUniforms.uBossPulse > 0.0001) {
     let ringRadius = mix(0.06, 0.78, 1.0 - chronoUniforms.uBossPulse);
     let ringDist = abs(dist - ringRadius);
-    let ring = 1.0 - smoothstep(0.0, 0.055, ringDist);
+    let ring = 1.0 - smoothstep(0.0, 0.045, ringDist);
     let shimmer = 0.92 + 0.08 * sin(dist * 32.0 - chronoUniforms.uTime * 9.0);
-    col += vec3<f32>(0.98, 0.76, 0.24) * ring * chronoUniforms.uBossPulse * 0.38 * shimmer;
+    col += vec3<f32>(0.98, 0.88, 0.4) * ring * chronoUniforms.uBossPulse * 0.34 * shimmer;
   }
 
   col = clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -242,7 +249,7 @@ export class ChronoPostFilter extends Filter {
     super({
       glProgram,
       gpuProgram,
-      padding: 16,
+      padding: 0,
       resolution: "inherit",
       resources: {
         chronoUniforms,
